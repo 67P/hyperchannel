@@ -2,6 +2,8 @@ import Service, { service } from '@ember/service';
 import { isEmpty } from '@ember/utils';
 import UserChannel from 'hyperchannel/models/user_channel';
 import channelMessageFromSockethubObject from 'hyperchannel/utils/channel-message-from-sockethub-object';
+import { chatMessageFromSockethubObject } from 'hyperchannel/utils/chat-message-mapping';
+import bareJid from 'hyperchannel/utils/bare-jid';
 
 /**
  * This service provides helpers for SocketHub XMPP communications
@@ -12,6 +14,7 @@ export default class SockethubXmppService extends Service {
   @service sockethub;
   @service logger;
   @service coms;
+  @service('remotestorage') storage;
 
   get sockethubClient () {
     return this.sockethub.client;
@@ -199,6 +202,7 @@ export default class SockethubXmppService extends Service {
     if (isEmpty(message.object.content)) return;
 
     const channel = this.findOrCreateChannelForMessage(message);
+    if (!channel) return;
 
     if (message.actor.name &&
        (message.actor.name === channel.account.nickname)) {
@@ -207,7 +211,11 @@ export default class SockethubXmppService extends Service {
     }
 
     const channelMessage = channelMessageFromSockethubObject(message);
-    channel.addMessage(channelMessage);
+    const historical = channel.isHistoricalMessage(channelMessage);
+
+    if (channel.addMessage(channelMessage, { historical })) {
+      this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
+    }
   }
 
   leave (channel) {
@@ -253,6 +261,40 @@ export default class SockethubXmppService extends Service {
   }
 
   /**
+   * Request a page of server-side chat history (XEP-0313 MAM).
+   *
+   * Results stream back as `send` activities (one per archived message) and a
+   * final `query`/`mam` completion carrying the RSM paging state, which
+   * `coms.handleHistoryCompletion` uses to advance the cursor.
+   *
+   * @param {Channel} channel
+   * @param {Object} [options] - `before` (RSM id, or true for the most recent
+   *   page) and `max` (page size)
+   * @public
+   */
+  queryHistory (channel, options = {}) {
+    const msg = this.buildActivityObject(channel.account, {
+      type: 'query',
+      target: {
+        id: channel.sockethubChannelId,
+        type: channel.isUserChannel ? 'person' : 'room'
+      },
+      object: {
+        type: 'mam',
+        before: options.before,
+        max: options.max
+      }
+    });
+
+    this.log('xmpp', 'requesting history page', msg);
+    this.sockethubClient.socket.emit('message', msg, (response) => {
+      if (response && response.error) {
+        console.warn('[xmpp] query (mam) rejected by Sockethub:', response.error);
+      }
+    });
+  }
+
+  /**
    * Get the channel for the given message.
    *
    * @param {Object} message
@@ -271,15 +313,29 @@ export default class SockethubXmppService extends Service {
         return;
       }
     } else {
-      channel = this.coms.channels.find(ch => ch.sockethubChannelId === message.actor.id);
+      // Direct messages are keyed by the peer's bare JID, so all resources and
+      // both live and MAM copies map to the same channel. For MAM results the
+      // `target` is the queried peer, and the message may be from the peer or
+      // from us, so derive the peer from whichever side is not our account.
+      const account = this.coms.accounts.find(acc =>
+        bareJid(acc.sockethubPersonId) === bareJid(message.actor.id) ||
+        bareJid(acc.sockethubPersonId) === bareJid(message.target.id)
+      );
+      const actorIsSelf = account &&
+        bareJid(message.actor.id) === bareJid(account.sockethubPersonId);
+      const peerId = actorIsSelf
+        ? bareJid(message.target.id)
+        : bareJid(message.actor.id);
+
+      channel = this.coms.channels.find(ch =>
+        ch.isUserChannel && bareJid(ch.sockethubChannelId) === peerId);
 
       if (!channel) {
-        const account = this.coms.accounts.find(acc => acc.sockethubPersonId === message.target.id);
         if (!account) {
           console.warn('Received direct message for unknown account', message);
           return;
         }
-        channel = this.coms.createUserChannel(account, message.actor.id);
+        channel = this.coms.createUserChannel(account, peerId);
       }
     }
 
@@ -290,15 +346,16 @@ export default class SockethubXmppService extends Service {
    * Create a direct-message channel
    *
    * @param {Account} account
-   * @param {String} sockethubActorId
+   * @param {String} jid - the peer's JID (resource is stripped)
    * @returns {UserChannel} user channel
    * @public
    */
-  createUserChannel (account, sockethubActorId) {
+  createUserChannel (account, jid) {
+    const bare = bareJid(jid);
     const channel = new UserChannel({
       account: account,
-      name: sockethubActorId,
-      displayName: sockethubActorId.match(/\/(.+)$/)[1],
+      name: bare,
+      displayName: bare.split('@')[0],
       connected: true
     });
     return channel;

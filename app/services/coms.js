@@ -402,8 +402,7 @@ export default class ComsService extends Service {
           id: message.id
         });
 
-        channel.addMessage(channelMessage);
-        if (channel.messages.includes(channelMessage)) added += 1;
+        if (channel.addMessage(channelMessage, { historical: true })) added += 1;
       });
 
       messagesCount += archive.today?.messages?.length || 0;
@@ -420,12 +419,64 @@ export default class ComsService extends Service {
   }
 
   /**
+   * Loads cached history into the channel and, for XMPP, backfills the newest
+   * page from the server (XEP-0313 MAM). Called when a channel is opened.
+   *
+   * @param {Channel} channel
+   * @public
+   */
+  async loadRecentHistory (channel) {
+    if (this.shouldReadPrivateCache(channel)) {
+      try {
+        const cached = await this.storage.getCachedMessages(channel, { limit: 50 });
+        for (const message of cached) {
+          channel.addMessage(message, { historical: true });
+        }
+        // Optimistically allow paging; the MAM completion refines this.
+        if (cached.length >= 50) { channel.hasOlderMessages = true; }
+      } catch (err) {
+        this.log('error', 'Failed to load cached history', err);
+      }
+    }
+
+    if (channel.protocol === 'XMPP') {
+      try {
+        await this.requestHistoryPage(channel, { before: true, max: 50 });
+      } catch (err) {
+        this.log('error', 'Failed to load MAM history', err);
+      }
+    }
+  }
+
+  /**
+   * Whether the private remoteStorage cache is a read source for this channel.
+   * IRC rooms stay on the public Kosmos logs; IRC DMs and all XMPP channels
+   * read the private cache.
+   * @private
+   */
+  shouldReadPrivateCache (channel) {
+    return channel.protocol !== 'IRC' || channel.isUserChannel === true;
+  }
+
+  /**
+   * The oldest chat message currently in the channel, or null.
+   * @private
+   */
+  oldestChatMessage (channel) {
+    return channel.sortedMessages.find(m => m.type !== 'date-headline') ?? null;
+  }
+
+  /**
    * Fetches an additional page of older messages into the channel.
    *
    * Returns `{ added, hasMore }` so the caller can reveal them and know whether
    * more history is available.
    */
   async loadOlderMessages (channel, options = {}) {
+    if (channel.protocol === 'XMPP') {
+      return this.loadOlderXmppMessages(channel, options);
+    }
+
     if (isEmpty(channel.searchedPreviousLogsUntilDate)) {
       channel.hasOlderMessages = false;
       return { added: 0, hasMore: false };
@@ -435,6 +486,118 @@ export default class ComsService extends Service {
       minMessages: 30,
       maxDays: 3,
       ...options
+    });
+  }
+
+  /**
+   * XMPP history paging: read older messages from the private cache first, then
+   * request the next MAM page from the server.
+   * @private
+   */
+  async loadOlderXmppMessages (channel, options = {}) {
+    const limit = options.limit || 30;
+    const oldest = this.oldestChatMessage(channel);
+
+    if (oldest) {
+      const until = new Date(new Date(oldest.date).getTime() - 1);
+      let added = 0;
+      try {
+        const cached = await this.storage.getCachedMessages(channel, { until, limit });
+        for (const message of cached) {
+          if (channel.addMessage(message, { historical: true })) added += 1;
+        }
+        if (cached.length >= limit) {
+          channel.hasOlderMessages = true;
+          return { added, hasMore: true };
+        }
+      } catch (err) {
+        this.log('error', 'Failed to load older cached messages', err);
+      }
+    }
+
+    if (channel.hasOlderMessages === false) {
+      return { added: 0, hasMore: false };
+    }
+
+    return this.requestHistoryPage(channel, {
+      before: channel.mamCursor ?? true,
+      max: limit
+    });
+  }
+
+  /**
+   * Requests a MAM history page and resolves when its completion arrives (or a
+   * timeout expires). Concurrent requests for the same channel are coalesced.
+   * @private
+   */
+  requestHistoryPage (channel, options) {
+    if (channel.historyRequestPending) {
+      return Promise.resolve({ added: 0, hasMore: channel.hasOlderMessages });
+    }
+
+    const lengthBefore = channel.sortedMessages.length;
+    const request = { lengthBefore, timer: null, resolve: null };
+
+    const completion = new Promise((resolve) => { request.resolve = resolve; });
+
+    channel._historyRequest = request;
+    channel.historyRequestPending = true;
+    channel.historyFetchStartedAt = Date.now();
+
+    const timeout = new Promise((resolve) => {
+      request.timer = setTimeout(() => {
+        // Only time out this request; a stale timer must not clear a newer one.
+        if (channel._historyRequest === request) {
+          channel._historyRequest = null;
+          channel.historyRequestPending = false;
+          resolve({
+            added: channel.sortedMessages.length - lengthBefore,
+            hasMore: channel.hasOlderMessages
+          });
+        }
+      }, 10000);
+    });
+
+    try {
+      this.xmpp.queryHistory(channel, options);
+    } catch (err) {
+      clearTimeout(request.timer);
+      channel._historyRequest = null;
+      channel.historyRequestPending = false;
+      this.log('error', 'Failed to request MAM history page', err);
+      return Promise.resolve({ added: 0, hasMore: channel.hasOlderMessages });
+    }
+
+    return Promise.race([completion, timeout]);
+  }
+
+  /**
+   * Handles the `query`/`mam` completion that ends a MAM page: advances the RSM
+   * cursor and resolves the pending request. A completion for an unknown
+   * channel, or with no pending request, is ignored.
+   * @private
+   */
+  handleHistoryCompletion (message) {
+    const channel = this.getChannel(message.actor?.id);
+    if (!channel) { return; }
+
+    const request = channel._historyRequest;
+    if (!request) { return; }
+
+    clearTimeout(request.timer);
+    channel._historyRequest = null;
+    channel.historyRequestPending = false;
+
+    if (message.error) {
+      this.log('xmpp', 'MAM history request failed', message.error);
+    } else {
+      channel.mamCursor = message.object.first ?? null;
+      channel.hasOlderMessages = message.object.complete === false;
+    }
+
+    request.resolve({
+      added: channel.sortedMessages.length - request.lengthBefore,
+      hasMore: channel.hasOlderMessages
     });
   }
 
@@ -507,6 +670,9 @@ export default class ComsService extends Service {
             break;
           case 'room-info':
             this.updateChannelRoomInfo(message);
+            break;
+          case 'mam':
+            this.handleHistoryCompletion(message);
             break;
         }
         break;

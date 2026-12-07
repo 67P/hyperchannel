@@ -29,6 +29,13 @@ export default class BaseChannel {
   @tracked roomInfoData = null;
   @tracked roomConfigData = null;
   @tracked roomCustomData = null;
+  // History paging state: `mamCursor` is the RSM `before` id for the next MAM
+  // page; `historyFetchStartedAt` marks the start of a history request so
+  // streamed results can be recognised as historical (and never mark the
+  // channel unread). See coms.loadRecentHistory / loadOlderMessages.
+  @tracked mamCursor = null;
+  @tracked historyRequestPending = false;
+  @tracked historyFetchStartedAt = null;
 
   constructor (props) {
     Object.assign(this, props);
@@ -131,20 +138,26 @@ export default class BaseChannel {
     this.messages.push(dateMessage);
   }
 
-  addMessage (message) {
+  /**
+   * Adds a message to the channel. Returns `true` when it was appended, or
+   * `false` when it was a duplicate/replacement. Pass `{ historical: true }`
+   * for cached or backfilled history so it doesn't mark the channel unread.
+   */
+  addMessage (message, { historical = false } = {}) {
     if (message.replaceId) {
       this.replaceMessage(message);
-      return;
+      return false;
     }
 
     if (!message.key) {
       message.key = messageKey(message);
     }
 
-    // Ignore duplicates: the same transport message delivered twice, or an
+    // Ignore duplicates: the same transport message delivered twice, a cache
+    // message that later arrives again via MAM carrying a server id, or an
     // id-less archive message whose derived key matches an existing one.
-    if (this.messages.some(m => m.key === message.key)) {
-      return;
+    if (this.hasMessage(message)) {
+      return false;
     }
 
     this.addDateHeadline(message);
@@ -152,8 +165,8 @@ export default class BaseChannel {
     // Find the last non-date-headline message for grouping check
     const chatMessages = this.messages.filter(m => m.type !== 'date-headline');
     const prevMsg = chatMessages[chatMessages.length - 1];
-    
-    if (prevMsg && 
+
+    if (prevMsg &&
         (prevMsg.nickname === message.nickname) &&
          moment(message.date).isBefore(moment(prevMsg.date).add(120, 'seconds'))) {
       message.grouped = true;
@@ -161,12 +174,46 @@ export default class BaseChannel {
 
     this.messages.push(message);
 
-    if (!this.visible) {
+    // Historical (cached/backfilled) messages must not mark a background
+    // channel unread or fire mention highlights.
+    if (!this.visible && !historical) {
       this.unreadMessages = true;
       if (message.content.match(this.account.nickname)) {
         this.unreadMentions = true;
       }
     }
+
+    return true;
+  }
+
+  /**
+   * Whether the message is already in the channel. Besides the stable
+   * `messageKey`, match a client `id` seen live against the same id carried by
+   * the MAM copy of that message (which also has a server `sid`, so it would
+   * otherwise hash to a different key).
+   */
+  hasMessage (message) {
+    if (this.messages.some(m => m.key === message.key)) {
+      return true;
+    }
+    if (isPresent(message.id)) {
+      return this.messages.some(m =>
+        m.type !== 'date-headline' &&
+        m.id === message.id &&
+        m.nickname === message.nickname
+      );
+    }
+    return false;
+  }
+
+  /**
+   * Whether a message belongs to a history fetch: MAM results are always older
+   * than the request start, while live messages are not. Used to suppress
+   * unread/mention flags for backfilled history.
+   */
+  isHistoricalMessage (message) {
+    return this.historyFetchStartedAt !== null &&
+           new Date(message.date).getTime() <= this.historyFetchStartedAt;
   }
 
   replaceMessage (newMessage) {

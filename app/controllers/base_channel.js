@@ -7,6 +7,7 @@ import { tracked } from '@glimmer/tracking';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
 import generateMessageId from 'hyperchannel/utils/generate-message-id';
+import { chatMessageFromChannelMessage } from 'hyperchannel/utils/chat-message-mapping';
 
 export default class BaseChannelController extends Controller {
 
@@ -83,8 +84,11 @@ export default class BaseChannelController extends Controller {
     const message = this.createMessage(content, 'message-chat', attrs);
     // Send message job to Sockethub
     this.coms.transferMessage(this.model, message);
-    // Add message to channel
-    this.model.addMessage(message);
+    // Add message to channel (and cache it when it's a new message; the server
+    // echo, if any, is deduped/confirmed and won't persist a second copy)
+    if (this.model.addMessage(message)) {
+      this.storage.cacheChatMessages(this.model, [chatMessageFromChannelMessage(message)]);
+    }
     // Reset message input
     this.newMessage = null;
   }
@@ -150,7 +154,9 @@ export default class BaseChannelController extends Controller {
 
     this.coms.transferMeMessage(this.model, message.content);
 
-    this.model.addMessage(message);
+    if (this.model.addMessage(message)) {
+      this.storage.cacheChatMessages(this.model, [chatMessageFromChannelMessage(message)]);
+    }
   }
 
   @action

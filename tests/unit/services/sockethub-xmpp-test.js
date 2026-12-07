@@ -2,6 +2,7 @@ import { module, test } from 'qunit';
 import { setupTest } from 'ember-qunit';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
+import UserChannel from 'hyperchannel/models/user_channel';
 import { xmppAccount } from '../../fixtures/accounts';
 import sinon from 'sinon';
 
@@ -176,9 +177,9 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     });
     const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService });
 
-    const channel = service.createUserChannel(xmppAccount, 'kosmos-dev@kosmos.chat/walter');
+    const channel = service.createUserChannel(xmppAccount, 'walter@kosmos.org/phone');
 
-    assert.strictEqual(channel.name, 'kosmos-dev@kosmos.chat/walter');
+    assert.strictEqual(channel.name, 'walter@kosmos.org', 'keys the DM by the peer bare JID');
     assert.strictEqual(channel.displayName, 'walter');
     assert.ok(channel.isUserChannel);
     assert.ok(channel.connected);
@@ -255,5 +256,89 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     assert.strictEqual(jobMessage.object.type, 'room-info', 'job object type is room-info');
     assert.strictEqual(jobMessage.target.id, 'elsalvador@chat.hackerbeach.org', 'job target JID is correct');
     assert.strictEqual(jobMessage.target.type, 'room', 'job target type is correct');
+  });
+
+  test('#queryHistory emits a query/mam job with the paging cursor', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'elsalvador@chat.hackerbeach.org' });
+    const coms = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const mockSockethub = createMockSockethubService();
+    const xmpp = this.owner.factoryFor('service:sockethub-xmpp').create({ sockethub: mockSockethub, coms });
+    const socketEmitSpy = sinon.spy(mockSockethub.client.socket, 'emit');
+
+    xmpp.queryHistory(channel, { before: true, max: 30 });
+
+    assert.ok(socketEmitSpy.calledOnce, 'emits a sockethub job message');
+    const job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'query', 'job type is query');
+    assert.strictEqual(job.object.type, 'mam', 'job object type is mam');
+    assert.true(job.object.before, 'requests the most recent page');
+    assert.strictEqual(job.object.max, 30, 'page size is the job max');
+    assert.strictEqual(job.target.id, 'elsalvador@chat.hackerbeach.org');
+    assert.strictEqual(job.target.type, 'room');  });
+
+  test('#queryHistory targets a DM channel as a person with a cursor', function (assert) {
+    const channel = new UserChannel({ account: xmppAccount, name: 'walter@kosmos.org' });
+    const coms = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const mockSockethub = createMockSockethubService();
+    const xmpp = this.owner.factoryFor('service:sockethub-xmpp').create({ sockethub: mockSockethub, coms });
+    const socketEmitSpy = sinon.spy(mockSockethub.client.socket, 'emit');
+
+    xmpp.queryHistory(channel, { before: 'arch-1', max: 30 });
+
+    const job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.target.type, 'person');
+    assert.strictEqual(job.target.id, 'walter@kosmos.org');
+    assert.strictEqual(job.object.before, 'arch-1');
+  });
+
+  test('#addMessageToChannel caches a newly added message once', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    const message = {
+      actor: { id: 'some_user@some-server.com/hyperchannel', type: 'person', name: 'some_user' },
+      target: { id: 'some-channel@kosmos.chat', type: 'room', name: 'some-channel@kosmos.chat' },
+      object: { type: 'message', content: 'hello world', id: 'm1' },
+      published: '2024-01-05T00:00:00.000Z'
+    };
+
+    service.addMessageToChannel(message);
+    service.addMessageToChannel(message);
+
+    assert.true(storage.cacheChatMessages.calledOnce, 'caches only the newly added message');
+    assert.deepEqual(storage.cacheChatMessages.getCall(0).args[1][0], {
+      timestamp: Date.parse('2024-01-05T00:00:00.000Z'),
+      from: 'some_user',
+      text: 'hello world',
+      id: 'm1'
+    });
+  });
+
+  test('#addMessageToChannel caches history without marking the channel unread', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
+    channel.historyFetchStartedAt = Date.now();
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'some-channel@kosmos.chat/alice', type: 'person', name: 'alice' },
+      target: { id: 'some-channel@kosmos.chat', type: 'room' },
+      object: { type: 'message', content: 'an old one', id: 'h1' },
+      published: '2020-01-01T00:00:00.000Z'
+    });
+
+    assert.true(storage.cacheChatMessages.calledOnce, 'history is still cached');
+    assert.false(channel.unreadMessages, 'history does not mark the channel unread');
   });
 });

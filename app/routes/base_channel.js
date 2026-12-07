@@ -55,6 +55,9 @@ export default class BaseChannelRoute extends Route {
     // Mark unread messages as read
     channel.unreadMessages = false;
     channel.unreadMentions = false;
+
+    // Show cached history and (for XMPP) backfill the newest page from MAM.
+    this.coms.loadRecentHistory(channel);
   }
 
 }

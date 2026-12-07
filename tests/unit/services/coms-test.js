@@ -3,11 +3,16 @@ import { setupTest } from 'ember-qunit';
 import sinon from 'sinon';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
+import UserChannel from 'hyperchannel/models/user_channel';
 import { TrackedArray } from 'tracked-built-ins';
 import { ircAccount, xmppAccount } from '../../fixtures/accounts';
 
 function jsonResponse (body) {
   return Promise.resolve({ json: () => Promise.resolve(body) });
+}
+
+function flush () {
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 function archivePage (messages, previous) {
@@ -351,5 +356,168 @@ module('Unit | Service | coms', function (hooks) {
     assert.strictEqual(result.added, 32, 'adds messages from both pages');
     assert.false(result.hasMore, 'reports exhaustion once there is no previous cursor');
     assert.false(channel.hasOlderMessages, 'clears hasOlderMessages at the end of history');
+  });
+
+  //
+  // Private cache + XMPP MAM history
+  //
+
+  test('#shouldReadPrivateCache scopes IRC rooms to the public logs', function (assert) {
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ ircAccount, xmppAccount ]
+    });
+
+    assert.true(service.shouldReadPrivateCache(new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' })), 'XMPP rooms');
+    assert.true(service.shouldReadPrivateCache(new UserChannel({ account: xmppAccount, name: 'walter@kosmos.org' })), 'XMPP DMs');
+    assert.true(service.shouldReadPrivateCache(new UserChannel({ account: ircAccount, name: 'walter' })), 'IRC DMs');
+    assert.false(service.shouldReadPrivateCache(new Channel({ account: ircAccount, name: '#kosmos' })), 'IRC rooms use public logs');
+  });
+
+  test('#loadRecentHistory loads cached messages as historical and requests one MAM page', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const cached = [
+      new Message({ type: 'message-chat', date: new Date('2024-01-01'), nickname: 'alice', content: 'old', id: 'c1' })
+    ];
+    const storage = { getCachedMessages: sinon.fake.resolves(cached) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const promise = service.loadRecentHistory(channel);
+    await flush();
+
+    assert.true(channel.messages.some(m => m.content === 'old'), 'adds the cached message');
+    assert.false(channel.unreadMessages, 'history does not mark the channel unread');
+    assert.ok(xmpp.queryHistory.calledOnce, 'requests one history page');
+    assert.deepEqual(xmpp.queryHistory.getCall(0).args[1], { before: true, max: 50 });
+
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: true }
+    });
+    await promise;
+  });
+
+  test('#loadRecentHistory skips the private cache and MAM for IRC rooms', async function (assert) {
+    const channel = new Channel({ account: ircAccount, name: '#kosmos' });
+    const storage = { getCachedMessages: sinon.fake.resolves([]) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ ircAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    await service.loadRecentHistory(channel);
+
+    assert.notOk(storage.getCachedMessages.called, 'no cache read for IRC rooms');
+    assert.notOk(xmpp.queryHistory.called, 'no MAM request for IRC');
+  });
+
+  test('#loadOlderMessages (XMPP) pages the local cache first', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'a', content: 'newest', id: 'newest'
+    }), { historical: true });
+
+    const older = Array.from({ length: 30 }, (_, i) => new Message({
+      type: 'message-chat',
+      date: new Date(Date.parse('2024-01-01T00:00:00Z') + i * 1000),
+      nickname: 'a', content: `m${i}`, id: `m${i}`
+    }));
+    const storage = { getCachedMessages: sinon.fake.resolves(older) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const result = await service.loadOlderMessages(channel);
+
+    assert.strictEqual(result.added, 30, 'adds the cached page');
+    assert.true(result.hasMore, 'reports more history');
+    assert.notOk(xmpp.queryHistory.called, 'does not hit the server when the cache had a full page');
+    assert.strictEqual(storage.getCachedMessages.getCall(0).args[1].limit, 30);
+    assert.false(channel.unreadMessages, 'older cached messages do not mark the channel unread');
+  });
+
+  test('#loadOlderMessages (XMPP) falls back to MAM and advances the cursor', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'a', content: 'newest', id: 'newest'
+    }), { historical: true });
+    channel.hasOlderMessages = true;
+
+    const storage = { getCachedMessages: sinon.fake.resolves([]) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const promise = service.loadOlderMessages(channel);
+    await flush();
+
+    assert.deepEqual(xmpp.queryHistory.getCall(0).args[1], { before: true, max: 30 }, 'requests the newest page first');
+
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: false, first: 'arch-1', last: 'arch-9', count: 9 }
+    });
+    const result = await promise;
+
+    assert.true(result.hasMore, 'reports more history from the completion');
+    assert.strictEqual(channel.mamCursor, 'arch-1', 'advances the RSM cursor');
+  });
+
+  test('#loadOlderMessages (XMPP) stops at the end of history', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'a', content: 'newest', id: 'newest'
+    }), { historical: true });
+    channel.hasOlderMessages = false;
+
+    const storage = { getCachedMessages: sinon.fake.resolves([]) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const result = await service.loadOlderMessages(channel);
+
+    assert.deepEqual(result, { added: 0, hasMore: false });
+    assert.notOk(xmpp.queryHistory.called, 'does not request another page');
+  });
+
+  test('#handleHistoryCompletion ignores an unknown channel or a stale completion', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+
+    service.handleHistoryCompletion({
+      actor: { id: 'nope@nowhere' },
+      object: { type: 'mam', complete: false, first: 'x' }
+    });
+    assert.strictEqual(channel.mamCursor, null, 'unknown channel is a no-op');
+
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: false, first: 'y' }
+    });
+    assert.strictEqual(channel.mamCursor, null, 'no pending request is a no-op');
+  });
+
+  test('#requestHistoryPage clears its state when the query throws', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const xmpp = { queryHistory: sinon.fake.throws(new Error('no socket')) };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], xmpp
+    });
+
+    const result = await service.requestHistoryPage(channel, { before: true, max: 30 });
+
+    assert.deepEqual(result, { added: 0, hasMore: false });
+    assert.false(channel.historyRequestPending, 'no request is left pending');
   });
 });

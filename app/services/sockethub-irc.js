@@ -2,6 +2,7 @@ import Service, { service } from '@ember/service';
 import { isEmpty } from '@ember/utils';
 import UserChannel from 'hyperchannel/models/user_channel';
 import channelMessageFromSockethubObject from 'hyperchannel/utils/channel-message-from-sockethub-object';
+import { chatMessageFromSockethubObject } from 'hyperchannel/utils/chat-message-mapping';
 
 /**
  * This service provides helpers for SocketHub IRC communications
@@ -12,6 +13,7 @@ export default class SockethubIrcService extends Service {
   @service sockethub;
   @service logger;
   @service coms;
+  @service('remotestorage') storage;
 
   get sockethubClient () {
     return this.sockethub.client;
@@ -183,8 +185,11 @@ export default class SockethubIrcService extends Service {
 
     const channel = this.getChannelForMessage(account, message);
     const channelMessage = channelMessageFromSockethubObject(message);
+    const historical = channel.isHistoricalMessage(channelMessage);
 
-    channel.addMessage(channelMessage);
+    if (channel.addMessage(channelMessage, { historical })) {
+      this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
+    }
   }
 
   /**

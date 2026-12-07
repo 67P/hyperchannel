@@ -551,4 +551,77 @@ module('Unit | Model | base-channel', function (hooks) {
     assert.strictEqual(channel.id, '#foo/bar@irc.libera.chat', 'the slash belongs to the IRC name');
     assert.strictEqual(channel.domain, 'irc.libera.chat', 'a slash belongs to the IRC name, not an XMPP resource');
   });
+
+  //
+  // addMessage history / dedup behaviour
+  //
+
+  test('#addMessage returns whether the message was appended', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const message = new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'hi', id: 'm1'
+    });
+
+    assert.true(channel.addMessage(message), 'returns true for a new message');
+    assert.false(channel.addMessage(message), 'returns false for a duplicate');
+  });
+
+  test('#addMessage with historical does not mark an invisible channel unread', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'jimmy: hi', id: 'm1'
+    }), { historical: true });
+
+    assert.false(channel.unreadMessages, 'no unread flag for history');
+    assert.false(channel.unreadMentions, 'no mention flag for history');
+  });
+
+  test('#addMessage marks an invisible channel unread for live messages', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'jimmy: hi', id: 'm1'
+    }));
+
+    assert.true(channel.unreadMessages, 'marks unread');
+    assert.true(channel.unreadMentions, 'marks the mention');
+  });
+
+  test('#addMessage dedupes a live message against its MAM copy (sid vs client id)', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy',
+      content: 'mine', id: 'hc-1'
+    }));
+
+    const mamCopy = new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy',
+      content: 'mine', id: 'hc-1', sid: 'stanza-9'
+    });
+
+    assert.false(channel.addMessage(mamCopy), 'does not add the MAM copy');
+    assert.strictEqual(channel.messages.filter(m => m.type === 'message-chat').length, 1);
+  });
+
+  test('#isHistoricalMessage classifies messages older than the fetch start', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const now = Date.now();
+    channel.historyFetchStartedAt = now;
+
+    assert.true(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(now - 1000), nickname: 'a', content: 'old'
+    })), 'historical before the request start');
+    assert.false(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(now + 1000), nickname: 'a', content: 'new'
+    })), 'not historical after the request start');
+  });
+
+  test('#isHistoricalMessage is false when no history fetch ran', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    assert.false(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'a', content: 'x'
+    })));
+  });
 });

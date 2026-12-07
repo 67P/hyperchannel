@@ -86,6 +86,23 @@ With push permission for the production Git repo:
 
 * `pnpm run deploy`
 
+## Message cache & history
+
+Chat messages are stored per channel in the user's private remoteStorage
+account using the [`chat-messages`](https://gitea.kosmos.org/kosmos/rs-module-chat-messages)
+data module (one document per channel per day; protocol-agnostic, with
+protocol extras kept as namespaced fields). Every incoming and outgoing
+message is written there best-effort.
+
+When a channel is opened, its cached history is shown immediately. For XMPP,
+the newest page of server-side history is then fetched with
+[XEP-0313 MAM](https://xmpp.org/extensions/xep-0313.html) (via Sockethub's
+`query` verb with `object.type: "mam"`), and scrolling back pages through the
+private cache first and then older MAM pages using the RSM `before` cursor.
+Backfilled history is merged with — and deduplicated against — the live
+messages, and never marks a channel unread. IRC rooms keep reading the public
+Kosmos logs; IRC direct messages read the private cache.
+
 ## Further Reading / Useful Links
 
 * [ember.js](https://emberjs.com/)
