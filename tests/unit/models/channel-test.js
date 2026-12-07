@@ -47,7 +47,7 @@ module('Unit | Model | channel', function (hooks) {
       name: '##kosmos-dev'
     });
     const baseUrl = channel.publicLogsBaseUrl;
-    assert.ok(!baseUrl.includes('#'), 'logs URL has no fragment');
+    assert.notOk(baseUrl.includes('#'), 'logs URL has no fragment');
     assert.strictEqual(baseUrl, 'https://storage.5apps.com/kosmos/public/chat-messages/irc.libera.chat/channels/%23%23kosmos-dev');
   });
 

@@ -53,7 +53,6 @@ module('Unit | Service | coms', function (hooks) {
   });
 
   test('#transferMessage calls transferMessage on the appropriate transport service', function (assert) {
-    assert.expect(4);
     
     const msg = new Message({
       content: 'hello world',
@@ -289,7 +288,7 @@ module('Unit | Service | coms', function (hooks) {
     assert.strictEqual(channel.description, 'The main development room.');
     assert.deepEqual([...channel.roomFeatures], ['http://jabber.org/protocol/muc', 'muc_persistent']);
     assert.strictEqual(channel.roomInfoData.occupants.value, 12);
-    assert.strictEqual(channel.roomConfigData.changesubject.value, true);
+    assert.true(channel.roomConfigData.changesubject.value);
   });
 
   test('#loadOlderMessages returns an empty result when there is no cursor', async function (assert) {

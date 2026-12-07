@@ -224,7 +224,7 @@ module('Integration | Component | chat-scroller', function (hooks) {
     await waitUntil(() => isScrolledToBottom(scroller), { timeout: 3000 });
     scroller.removeEventListener('scroll', onScroll);
 
-    assert.ok(enteredTailAt !== null, 'reached the last 40px during the animation');
+    assert.notStrictEqual(enteredTailAt, null, 'reached the last 40px during the animation');
     const tailMs = performance.now() - enteredTailAt;
     assert.true(
       tailMs >= 150,

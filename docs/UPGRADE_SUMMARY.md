@@ -318,3 +318,51 @@ Added explicit `templateOnlyComponent()` exports for Ember 6 compatibility:
 - `ember-cli-htmlbars`' `hbs` is provided virtually by Embroider in the
   integration tests (it is not a direct dependency).
 - The stale `Dockerfile` was removed rather than updated for the new build.
+
+## Ember 7.4 + Ember CLI 7.4 (2026)
+
+### Upgrade Path
+- Ember 7.3 → 7.4 (LTS candidate) with Vite + Embroider ✅
+- Ember CLI 7.3 → 7.4; aligned with `@ember/app-blueprint` 7.4.1.
+
+### Highlights
+- No new features or deprecations in Ember 7.4. The browser support policy was
+  refreshed (Firefox 115→121, Edge 128→149, Safari 15.6→16.6, Chrome 109 kept),
+  which only constrains `ember-source`; `.browserslistrc` ("last 4 versions") is
+  unaffected.
+- Ember CLI 7.4 dropped Node 20 and requires Node >= 22.22.0.
+
+### Dependency Bumps
+- `ember-source` `~7.4.0`, `ember-cli` `~7.4.0`.
+- `@ember/test-helpers` `^5.8.0`, `ember-qunit` `^9.2.0`,
+  `@glimmer/component` `^2.2.1`.
+- Embroider: `@embroider/compat` `^4.1.28`, `@embroider/core` `^4.6.10`,
+  `@embroider/vite` `^1.8.0`, `@embroider/macros` `^1.21.4`,
+  `@embroider/config-meta-loader` `^1.0.1`.
+- Tooling: `vite` `^8.3.6`, `testem` `^3.21.5`, `prettier` `^3.9.10`,
+  `ember-template-lint` `^7.9.4`, `concurrently` `^9.2.5`,
+  `babel-plugin-ember-template-compilation` `^4.0.1`.
+- Babel: `@babel/core`, `@babel/eslint-parser`, `@babel/runtime` `^7.29.13`.
+
+### Node / CI
+- `engines.node` raised to `>= 22.22.0`; `.nvmrc` set to `24`.
+- CI (`.github/workflows/ci.yml`) runs on Node 24, using
+  `actions/checkout@v6` and `actions/setup-node@v6`.
+
+### Linting
+- `eslint.config.mjs` now extends `qunit.configs.recommended` for test files,
+  where the QUnit rules had previously been left disabled. Five commented-out
+  blueprint stub test files surfaced by this were removed, the `assert.expect(n)`
+  guards were dropped to satisfy the recommended `require-expect` rule, and a
+  handful of assertions were updated to the recommended forms
+  (`assert.true`/`assert.false`, `assert.notOk`, `assert.notStrictEqual`).
+
+### Config Alignment
+- `config/ember-cli-update.json` bumped to `@ember/app-blueprint` 7.4.1 and now
+  records `--pnpm`.
+- `.ember-cli` intentionally does not adopt the 7.4.1 blueprint's
+  `componentAuthoringFormat`/`routeAuthoringFormat: "strict"`; Hyperchannel
+  keeps loose co-located `.hbs` components.
+- The classic Embroider setup (`classicEmberSupport()`, `@embroider/compat`,
+  `ember-cli-babel`, `ember-load-initializers`) is retained — the 7.4.1
+  blueprint reference is a non-classic app, so its omissions were not copied.

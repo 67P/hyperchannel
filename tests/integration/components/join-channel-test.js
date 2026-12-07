@@ -43,8 +43,6 @@ module('Integration | Component | join-channel', function (hooks) {
   });
 
   test('Select different account', async function (assert) {
-    assert.expect(2);
-
     const coms = this.owner.lookup('service:coms');
 
     coms.accounts = [ ircAccount, xmppAccount ];

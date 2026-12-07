@@ -6,7 +6,7 @@ Welcome, AI Agent! This document provides essential context and rules for workin
 - **Name**: Hyperchannel
 - **Type**: Unhosted client application for the Kosmos Chat project.
 - **Key Technologies**: Ember.js (modern, Octane/Glimmer), Sockethub (WebSockets/ActivityStreams), remoteStorage.
-- **Node.js Version**: `>= 18`
+- **Node.js Version**: `>= 22.22`
 
 ## 2. Technical Stack & Conventions
 - **Ember.js**: This project uses modern Ember. Expect to see `@glimmer/component`, `@tracked`, and `@action` decorators instead of classic Ember constructs.

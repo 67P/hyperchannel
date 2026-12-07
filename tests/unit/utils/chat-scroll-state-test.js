@@ -56,7 +56,7 @@ module('Unit | Utility | chat scroll state', function () {
 
       assert.true(state.stickToBottom);
       assert.strictEqual(state.newMessageCount, 0);
-      assert.strictEqual(state.showJumpToLatest, false);
+      assert.false(state.showJumpToLatest);
       assert.deepEqual(effects, [ScrollAction.ScrollToBottom]);
     });
 
@@ -74,7 +74,7 @@ module('Unit | Utility | chat scroll state', function () {
       assert.true(state.stickToBottom);
       assert.false(state.atBottom, 'stays detached until the scroll finishes');
       assert.strictEqual(state.newMessageCount, 0);
-      assert.strictEqual(state.showJumpToLatest, false);
+      assert.false(state.showJumpToLatest);
       assert.deepEqual(effects, [ScrollAction.ScrollToBottom]);
     });
 
@@ -124,7 +124,7 @@ module('Unit | Utility | chat scroll state', function () {
       assert.true(state.stickToBottom);
       assert.true(state.atBottom);
       assert.strictEqual(state.newMessageCount, 0);
-      assert.strictEqual(state.showJumpToLatest, false);
+      assert.false(state.showJumpToLatest);
       assert.deepEqual(effects, []);
     });
 

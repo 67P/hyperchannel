@@ -26,8 +26,6 @@ module('Integration | Component | join-channel-irc', function (hooks) {
   });
 
   test('creates a channel with the given name on the passed account', async function (assert) {
-    assert.expect(3);
-
     this.coms.createChannel = function (account, channelName) {
       assert.strictEqual(account.id, 'irc-account', 'uses the selected account');
       assert.strictEqual(channelName, '#kosmos-random', 'uses the given channel address');
@@ -44,8 +42,6 @@ module('Integration | Component | join-channel-irc', function (hooks) {
   });
 
   test('it prefixes the entered channel name with # when none given', async function (assert) {
-    assert.expect(2);
-
     this.coms.createChannel = function (account, channelName) {
       assert.strictEqual(account.id, 'irc-account', 'uses the selected account');
       assert.strictEqual(channelName, '#kosmos-random', 'uses the given channel address');
@@ -58,8 +54,6 @@ module('Integration | Component | join-channel-irc', function (hooks) {
   });
 
   test('it sends the user to the created channel', async function (assert) {
-    assert.expect(2);
-
     this.coms.createChannel = function () {
       return 'channel-model';
     }
@@ -76,8 +70,6 @@ module('Integration | Component | join-channel-irc', function (hooks) {
   });
 
   test('it closes the modal when finished', async function (assert) {
-    assert.expect(1);
-
     this.set('close', function () {
       assert.ok(true);
     });

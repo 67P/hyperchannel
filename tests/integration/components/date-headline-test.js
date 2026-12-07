@@ -9,8 +9,6 @@ module('Integration | Component | date-headline', function (hooks) {
   setupRenderingTest(hooks);
 
   test('show headline "Today" for the current day', async function (assert) {
-    assert.expect(1);
-
     this.dateMessage = new Message({
       date: moment().startOf('day').toDate()
     });
@@ -21,8 +19,6 @@ module('Integration | Component | date-headline', function (hooks) {
   });
 
   test('show headline "Yesterday" for the previous day', async function (assert) {
-    assert.expect(1);
-
     this.dateMessage = new Message({
       date: moment().subtract(1, 'day').startOf('day').toDate()
     });
@@ -33,8 +29,6 @@ module('Integration | Component | date-headline', function (hooks) {
   });
 
   test('show headline as a date for all other days', async function (assert) {
-    assert.expect(2);
-
     this.dateMessage = new Message({
       date: moment('2017/02/25', 'YYYY-MM-DD').startOf('day').toDate()
     });

@@ -21,7 +21,7 @@ If you have any questions, please feel free to ask
 You will need the following things properly installed on your computer.
 
 * [Git](https://git-scm.com/)
-* [Node.js](https://nodejs.org/) (>= 20.19, with pnpm via `corepack enable`)
+* [Node.js](https://nodejs.org/) (>= 22.22, with pnpm via `corepack enable`)
 * [Ember CLI](https://cli.emberjs.com/release/)
 * [Sockethub](http://sockethub.org/)
 * [Google Chrome](https://google.com/chrome/)
