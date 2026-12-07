@@ -345,7 +345,7 @@ Added explicit `templateOnlyComponent()` exports for Ember 6 compatibility:
 - Babel: `@babel/core`, `@babel/eslint-parser`, `@babel/runtime` `^7.29.13`.
 
 ### Node / CI
-- `engines.node` raised to `>= 22.22.0`; `.nvmrc` set to `24`.
+- `engines.node` raised to `>= 22.22.0`; CI runs on Node 24.
 - CI (`.github/workflows/ci.yml`) runs on Node 24, using
   `actions/checkout@v6` and `actions/setup-node@v6`.
 
@@ -366,3 +366,27 @@ Added explicit `templateOnlyComponent()` exports for Ember 6 compatibility:
 - The classic Embroider setup (`classicEmberSupport()`, `@embroider/compat`,
   `ember-cli-babel`, `ember-load-initializers`) is retained — the 7.4.1
   blueprint reference is a non-classic app, so its omissions were not copied.
+
+## Tooling alignment: pnpm 11 + Node (2026)
+
+Aligned the Node/pnpm tooling with the sibling Marco project.
+
+### Package manager
+- `packageManager` bumped from `pnpm@10.32.1` to `pnpm@11.22.0`, pinned with its
+  `sha512` integrity hash.
+- pnpm 11 no longer reads the `pnpm` field in `package.json`; the build-script
+  approval moved to a new `pnpm-workspace.yaml` using `allowBuilds`
+  (`@parcel/watcher: false`).
+- pnpm 11 requires Node >= 22 and is pure ESM.
+
+### Node
+- `.nvmrc` removed; the Node requirement now lives in `package.json`
+  (`engines.node: ">= 22.22.0"`) and the CI workflow (Node 24).
+- README prerequisites document Node >= 22.22 (Node 24 LTS recommended) and
+  pnpm >= 11.22 resolved via Corepack.
+
+### Notes
+- pnpm 11 flips the build-script default to deny (`strictDepBuilds: true`) and
+  only runs approved packages; the previously ignored `@parcel/watcher` is
+  recorded as `allowBuilds: false`.
+- `pnpm-lock.yaml` stays at `lockfileVersion: '9.0'` and did not need changes.
