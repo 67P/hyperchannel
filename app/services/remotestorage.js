@@ -111,6 +111,39 @@ export default class RemotestorageService extends Service {
   }
 
   /**
+   * Read the persisted displayed (read-state) pointer for a channel, mapped to
+   * `{ id, timestamp }`, or null when unset/unavailable.
+   * @public
+   */
+  async getDisplayed (channel) {
+    try {
+      const displayed = await this.chatChannelFor(channel).getDisplayed();
+      if (isEmpty(displayed) || isEmpty(displayed.id)) { return null; }
+      return { id: displayed.id, timestamp: displayed.timestamp };
+    } catch (err) {
+      this.log('storage', `failed to read displayed state for ${channel.id}`, err);
+      return null;
+    }
+  }
+
+  /**
+   * Persist a channel's displayed (read-state) pointer. Best-effort. Only
+   * resolved pointers (with a timestamp) are stored.
+   * @public
+   */
+  async setDisplayed (channel, pointer) {
+    if (isEmpty(pointer?.id) || typeof pointer.timestamp !== 'number') { return; }
+    try {
+      await this.chatChannelFor(channel).setDisplayed({
+        id: pointer.id,
+        timestamp: pointer.timestamp
+      });
+    } catch (err) {
+      this.log('storage', `failed to save displayed state for ${channel.id}`, err);
+    }
+  }
+
+  /**
    * Persist chat messages (canonical chat-messages shape) into the private
    * cache, grouped by UTC day. Best-effort: failures are logged, not thrown.
    *

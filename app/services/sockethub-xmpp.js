@@ -111,18 +111,24 @@ export default class SockethubXmppService extends Service {
       if (error) { this.log('xmpp', 'failed to store credentials: ', error); }
     });
     this.sockethubClient.socket.emit('message', connectJob, (message) => {
-      if (message.error) { this.log('xmpp', 'failed to connect to XMPP server: ', message); }
-      else { this.coms.handleSockethubMessage(message); }
+      if (message.error) {
+        this.log('xmpp', 'failed to connect to XMPP server: ', message);
+        return;
+      }
+      this.coms.handleSockethubMessage(message);
+      // Become available (needed for PEP), then discover the server's
+      // capabilities and catch up on the displayed (read) state (XEP-0490).
+      this.setPresence(account, 'online');
+      this.queryServerInfo(account);
+      this.requestDisplayed(account);
     });
   }
 
   handleJoinCompleted (message) {
-    const channelId = message.target.id.split('/')[0];
-    const channel = this.coms.channels.find(ch => ch.sockethubChannelId === channelId);
-    if (channel) {
-      this.queryRoomInfo(channel);
-    } else {
-      console.warn('Could not find channel for join message', message);
+    // Room metadata is fetched before joining (see coms.prepareChannel), so
+    // this callback only surfaces join failures.
+    if (message?.error) {
+      this.log('xmpp', 'join failed', message);
     }
   }
 
@@ -131,9 +137,11 @@ export default class SockethubXmppService extends Service {
    *
    * @param {Channel} channel
    * @param {String} type - Type of channel. Can be "room" or "person".
+   * @param {Object} [options] - `history` (false suppresses the room's
+   *   discussion history; see coms.prepareChannel).
    * @public
    */
-  join (channel, type) {
+  join (channel, type, options = {}) {
     let joinMsg = this.buildActivityObject(channel.account, {
       type: 'join',
       actor: {
@@ -141,8 +149,12 @@ export default class SockethubXmppService extends Service {
         id: channel.sockethubPersonId,
         name: channel.account.nickname
       },
-      target: { id: channel.sockethubChannelId, type: type, name: channel.name }
+      target: { id: channel.sockethubChannelId, type: type, name: channel.name },
+      object: { type: 'join' }
     });
+    if (options.history === false) {
+      joinMsg.object.history = false;
+    }
 
     this.log('xmpp', 'joining channel', joinMsg);
     this.sockethubClient.socket.emit('message', joinMsg, this.handleJoinCompleted.bind(this));
@@ -231,6 +243,8 @@ export default class SockethubXmppService extends Service {
     const added = channel.addMessage(channelMessage, { historical });
     if (added || channelMessage.replaceId) {
       this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
+      // A message shown on the active channel is displayed (XEP-0490).
+      if (channel.visible) { this.coms.markDisplayed(channel); }
     }
   }
 
@@ -272,6 +286,82 @@ export default class SockethubXmppService extends Service {
     this.sockethubClient.socket.emit('message', msg, (response) => {
       if (response && response.error) {
         console.warn('[xmpp] query (room-info) rejected by Sockethub:', response.error);
+      }
+    });
+  }
+
+  /**
+   * Send our presence (availability). Required so the server auto-subscribes
+   * this client to the account's PEP nodes before XEP-0490 catch-up.
+   * @public
+   */
+  setPresence (account, presence = 'online') {
+    const msg = this.buildActivityObject(account, {
+      type: 'update',
+      object: { type: 'presence', presence }
+    });
+
+    this.sockethubClient.socket.emit('message', msg, (response) => {
+      if (response && response.error) {
+        this.log('xmpp', 'failed to set presence:', response.error);
+      }
+    });
+  }
+
+  /**
+   * Query the account's own server capabilities (disco#info), normalized by the
+   * platform. Used to confirm the mandatory publish-options (XEP-0490 §7).
+   * @public
+   */
+  queryServerInfo (account) {
+    const msg = this.buildActivityObject(account, {
+      type: 'query',
+      object: { type: 'server-info' }
+    });
+
+    this.sockethubClient.socket.emit('message', msg, (response) => {
+      if (response && response.error) {
+        console.warn('[xmpp] query (server-info) rejected by Sockethub:', response.error);
+      }
+    });
+  }
+
+  /**
+   * Catch up on the displayed (read) state across the user's clients
+   * (XEP-0490). The results arrive as a `query`/`displayed` activity.
+   * @public
+   */
+  requestDisplayed (account) {
+    const msg = this.buildActivityObject(account, {
+      type: 'query',
+      object: { type: 'displayed' }
+    });
+
+    this.sockethubClient.socket.emit('message', msg, (response) => {
+      if (response && response.error) {
+        console.warn('[xmpp] query (displayed) rejected by Sockethub:', response.error);
+      }
+    });
+  }
+
+  /**
+   * Publish the displayed state for a channel to the account's other clients
+   * (XEP-0490). Only call when the server advertised publish-options.
+   * @public
+   */
+  publishDisplayed (channel, { stanzaId }) {
+    const msg = this.buildActivityObject(channel.account, {
+      type: 'update',
+      target: {
+        id: channel.sockethubChannelId,
+        type: channel.isUserChannel ? 'person' : 'room'
+      },
+      object: { type: 'displayed', stanzaId, publishOptions: true }
+    });
+
+    this.sockethubClient.socket.emit('message', msg, (response) => {
+      if (response && response.error) {
+        this.log('xmpp', 'displayed publish rejected by Sockethub:', response.error);
       }
     });
   }

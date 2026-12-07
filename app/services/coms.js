@@ -7,6 +7,7 @@ import XmppAccount from 'hyperchannel/models/account/xmpp';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
 import generateMessageId from 'hyperchannel/utils/generate-message-id';
+import bareJid from 'hyperchannel/utils/bare-jid';
 import config from 'hyperchannel/config/environment';
 
 /**
@@ -142,11 +143,12 @@ export default class ComsService extends Service {
    * Invokes the channel-join function on the appropriate transport service
    * @param {Channel} channel
    * @param {String} type - Type of channel. Can be "room" or "person"
+   * @param {Object} [options] - transport-specific join options (e.g. `history`)
    * @public
    */
-  joinChannel (channel, type) {
+  joinChannel (channel, type, options = {}) {
     this.getServiceForSockethubPlatform(channel.protocol)
-        .join(channel, type);
+        .join(channel, type, options);
   }
 
   /**
@@ -218,8 +220,17 @@ export default class ComsService extends Service {
     this.log('xmpp', 'Room info update:', message.actor?.id, message.object);
     const channel = this.getChannel(message.actor.id);
     if (!channel) return;
+
+    // Settle a pending pre-join metadata request (see coms.fetchRoomInfo).
+    const request = channel._roomInfoRequest;
+    if (request) {
+      clearTimeout(request.timer);
+      channel._roomInfoRequest = null;
+    }
+
     if (message.error) {
       console.warn('Error querying room info:', message.error);
+      request?.resolve(null);
       return;
     }
 
@@ -254,6 +265,8 @@ export default class ComsService extends Service {
         channel.roomCustomData = message.object.custom;
       }
     }
+
+    request?.resolve(message);
   }
 
   addUserToChannelUserList (message) {
@@ -347,19 +360,73 @@ export default class ComsService extends Service {
       isLogged: options.isLogged
     });
     this.channels.push(channel);
-    this.joinChannel(channel, 'room');
 
     if (options.saveConfig) {
       this.storage.saveChannel(channel);
     }
 
-    // TODO Check other message archives first, depending on protocol
-    // (e.g. MAM for XMPP)
     if (account.protocol === 'IRC') {
+      this.joinChannel(channel, 'room');
       this.loadLastMessagesFromKosmosArchives(channel, { isLogged: options.isLogged });
+    } else {
+      // Fetch room metadata before joining, so channel capabilities are known
+      // (MAM for history suppression now; a future join dialog reuses this).
+      this.prepareChannel(channel);
     }
 
     return channel;
+  }
+
+  /**
+   * Fetches a channel's metadata, then joins it. For XMPP the room's MAM support
+   * decides whether the room's discussion history is suppressed; when metadata
+   * cannot be fetched, history is left to the server so the only history source
+   * is never lost.
+   * @public
+   */
+  async prepareChannel (channel) {
+    if (channel.protocol !== 'XMPP') {
+      this.joinChannel(channel, 'room');
+      return;
+    }
+    await this.fetchRoomInfo(channel);
+    const features = channel.roomFeatures ?? [];
+    channel.mamEnabled = features.includes('urn:xmpp:mam:2');
+    channel.membersOnly = features.includes('muc_membersonly');
+    channel.passwordRequired = features.includes('muc_passwordprotected');
+    this.joinChannel(channel, 'room', {
+      history: channel.mamEnabled ? false : undefined
+    });
+  }
+
+  /**
+   * Request a channel's room metadata and resolve with the room-info activity,
+   * or null on timeout/error. Awaitable, so a future join dialog can present
+   * the metadata before joining.
+   * @public
+   */
+  fetchRoomInfo (channel) {
+    return new Promise((resolve) => {
+      const request = { timer: null, resolve };
+      channel._roomInfoRequest = request;
+
+      request.timer = setTimeout(() => {
+        if (channel._roomInfoRequest === request) {
+          channel._roomInfoRequest = null;
+          this.log('xmpp', 'Timed out fetching room info for', channel.name);
+          resolve(null);
+        }
+      }, 10000);
+
+      try {
+        this.getServiceForSockethubPlatform(channel.protocol).queryRoomInfo(channel);
+      } catch (err) {
+        clearTimeout(request.timer);
+        channel._roomInfoRequest = null;
+        this.log('error', 'Failed to request room info', err);
+        resolve(null);
+      }
+    });
   }
 
   loadLastMessagesFromKosmosArchives (channel, options = {}) {
@@ -427,7 +494,14 @@ export default class ComsService extends Service {
    * @public
    */
   async loadRecentHistory (channel) {
+    if (channel.historyLoaded) { return; }
+
+    // Read the persisted read pointer first, so unread can be seeded against it.
     if (this.shouldReadPrivateCache(channel)) {
+      if (isEmpty(channel.displayedPointer)) {
+        const pointer = await this.storage.getDisplayed(channel);
+        if (pointer) { channel.displayedPointer = pointer; }
+      }
       try {
         const cached = await this.storage.getCachedMessages(channel, { limit: 50 });
         for (const message of cached) {
@@ -450,6 +524,111 @@ export default class ComsService extends Service {
       } catch (err) {
         this.log('error', 'Failed to load MAM history', err);
       }
+    }
+
+    channel.historyLoaded = true;
+    // Resolve a stanza-id-only pointer against the loaded messages, then seed
+    // the unread flags (a visible channel is always considered read).
+    this.resolveDisplayedTimestamp(channel);
+    channel.refreshUnread();
+  }
+
+  /**
+   * Resolve a displayed pointer held as stanza-id-only against the loaded
+   * messages. Left unresolved when the message is not cached; it is then
+   * ignored for unread math until found (XEP-0490 §5.1).
+   * @private
+   */
+  resolveDisplayedTimestamp (channel) {
+    const pointer = channel.displayedPointer;
+    if (isEmpty(pointer) || typeof pointer.timestamp === 'number') { return; }
+    const message = channel.messages.find(m => m.sid && m.sid === pointer.id);
+    if (message) {
+      channel.displayedPointer = {
+        id: pointer.id,
+        timestamp: new Date(message.date).getTime()
+      };
+    }
+  }
+
+  /**
+   * Record (and publish) that a channel has been displayed up to its newest
+   * message that carries a stanza-id. A no-op when that does not advance the
+   * current pointer, so repeated views cost no storage/publish round trip.
+   * @public
+   */
+  markDisplayed (channel) {
+    const message = [...channel.sortedMessages].reverse().find(m => m.sid);
+    if (!message) { return; }
+
+    const timestamp = new Date(message.date).getTime();
+    const current = channel.displayedPointer?.timestamp;
+    if (typeof current === 'number' && timestamp <= current) { return; }
+
+    channel.displayedPointer = { id: message.sid, timestamp };
+    this.storage.setDisplayed(channel, channel.displayedPointer);
+
+    // Inform the user's other clients (XEP-0490), when the server advertised
+    // the mandatory publish-options (XEP-0490 §7).
+    if (channel.protocol === 'XMPP' && channel.account.canPublishDisplayed) {
+      this.xmpp.publishDisplayed(channel, { stanzaId: message.sid });
+    }
+  }
+
+  /**
+   * Apply an XEP-0490 displayed pointer (chat JID + stanza-id) to the matching
+   * channel. Forward-only: an older pointer is ignored (XEP-0490 §5.1).
+   * @private
+   */
+  applyDisplayedPointer (chatJid, stanzaId) {
+    const channel = this.channels.find(ch => ch.sockethubChannelId === chatJid);
+    if (isEmpty(channel) || isEmpty(stanzaId)) { return; }
+
+    const message = channel.messages.find(m => m.sid && m.sid === stanzaId);
+    if (!message) {
+      // Cannot compare an unknown stanza-id; hold it only when there is no read
+      // position yet, and resolve it against the messages on load (XEP-0490
+      // §5.1: an unfound pointer is ignored until found).
+      if (isEmpty(channel.displayedPointer)) {
+        channel.displayedPointer = { id: stanzaId };
+      }
+      return;
+    }
+
+    const timestamp = new Date(message.date).getTime();
+    const current = channel.displayedPointer?.timestamp;
+    if (typeof current === 'number' && timestamp <= current) { return; }
+
+    channel.displayedPointer = { id: stanzaId, timestamp };
+    this.storage.setDisplayed(channel, channel.displayedPointer);
+    channel.refreshUnread();
+  }
+
+  /** XEP-0490 catch-up: apply every displayed pointer the server returned. */
+  handleDisplayedCatchUp (message) {
+    if (message.error) {
+      this.log('xmpp', 'Displayed catch-up failed', message.error);
+      return;
+    }
+    for (const entry of message.object?.entries ?? []) {
+      this.applyDisplayedPointer(entry.chat, entry.stanzaId);
+    }
+  }
+
+  /** XEP-0490 notification: another client changed a chat's displayed state. */
+  handleDisplayedUpdate (message) {
+    this.applyDisplayedPointer(message.target?.id, message.object?.stanzaId);
+  }
+
+  /** Normalized account capabilities from `query`/`server-info`. */
+  handleServerInfo (message) {
+    if (message.error) { return; }
+    const actorId = bareJid(message.actor?.id);
+    const account = this.accounts.find(acc =>
+      bareJid(acc.sockethubPersonId) === actorId);
+    if (account) {
+      account.canPublishDisplayed =
+        message.object?.['xmpp:displayed']?.publishOptions === true;
     }
   }
 
@@ -718,6 +897,12 @@ export default class ComsService extends Service {
           case 'mam':
             this.handleHistoryCompletion(message);
             break;
+          case 'displayed':
+            this.handleDisplayedCatchUp(message);
+            break;
+          case 'server-info':
+            this.handleServerInfo(message);
+            break;
         }
         break;
       case 'room-info':
@@ -749,6 +934,9 @@ export default class ComsService extends Service {
           case 'presence':
             this.getServiceForSockethubPlatform(platform)
                 .handlePresenceUpdate(message)
+            break;
+          case 'displayed':
+            this.handleDisplayedUpdate(message);
             break;
           case 'error':
             console.warn('Received error update message', message.actor.id, message.object.content);

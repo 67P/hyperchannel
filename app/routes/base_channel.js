@@ -57,7 +57,10 @@ export default class BaseChannelRoute extends Route {
     channel.unreadMentions = false;
 
     // Show cached history and (for XMPP) backfill the newest page from MAM.
-    this.coms.loadRecentHistory(channel);
+    await this.coms.loadRecentHistory(channel);
+
+    // Record (and publish) that the channel has been displayed (XEP-0490).
+    this.coms.markDisplayed(channel);
   }
 
 }

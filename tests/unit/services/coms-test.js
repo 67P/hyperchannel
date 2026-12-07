@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
 import UserChannel from 'hyperchannel/models/user_channel';
+import XmppAccount from 'hyperchannel/models/account/xmpp';
 import { TrackedArray } from 'tracked-built-ins';
 import { ircAccount, xmppAccount } from '../../fixtures/accounts';
 
@@ -378,7 +379,10 @@ module('Unit | Service | coms', function (hooks) {
     const cached = [
       new Message({ type: 'message-chat', date: new Date('2024-01-01'), nickname: 'alice', content: 'old', id: 'c1' })
     ];
-    const storage = { getCachedMessages: sinon.fake.resolves(cached) };
+    const storage = {
+      getCachedMessages: sinon.fake.resolves(cached),
+      getDisplayed: sinon.fake.resolves(null)
+    };
     const xmpp = { queryHistory: sinon.fake() };
     const service = this.owner.factoryFor('service:coms').create({
       accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
@@ -605,7 +609,10 @@ module('Unit | Service | coms', function (hooks) {
     const channel = new UserChannel({
       account: xmppAccount, name: 'party@conference.kosmos.chat/alice', isMucPm: true
     });
-    const storage = { getCachedMessages: sinon.fake.resolves([]) };
+    const storage = {
+      getCachedMessages: sinon.fake.resolves([]),
+      getDisplayed: sinon.fake.resolves(null)
+    };
     const xmpp = { queryHistory: sinon.fake() };
     const service = this.owner.factoryFor('service:coms').create({
       accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
@@ -641,4 +648,250 @@ module('Unit | Service | coms', function (hooks) {
     assert.strictEqual(result.added, 2, 'adds the cached messages');
     assert.notOk(xmpp.queryHistory.called, 'does not request MAM for a MUC PM');
   });
+
+  //
+  // Pre-join metadata + read state (XEP-0490)
+  //
+
+  test('#prepareChannel suppresses MUC history when the room has MAM', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], xmpp
+    });
+
+    const promise = service.prepareChannel(channel);
+    await flush();
+    service.updateChannelRoomInfo({
+      actor: { id: channel.sockethubChannelId },
+      object: {
+        type: 'room-info',
+        features: [ 'http://jabber.org/protocol/muc', 'urn:xmpp:mam:2' ]
+      }
+    });
+    await promise;
+
+    assert.true(channel.mamEnabled, 'detects MAM support');
+    assert.ok(xmpp.queryRoomInfo.calledOnce, 'fetches metadata before joining');
+    assert.ok(xmpp.join.calledOnce, 'joins after fetching metadata');
+    assert.deepEqual(xmpp.join.getCall(0).args[2], { history: false }, 'suppresses history');
+  });
+
+  test('#prepareChannel keeps the room history without MAM', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], xmpp
+    });
+
+    const promise = service.prepareChannel(channel);
+    await flush();
+    service.updateChannelRoomInfo({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'room-info', features: [ 'http://jabber.org/protocol/muc' ] }
+    });
+    await promise;
+
+    assert.false(channel.mamEnabled);
+    assert.deepEqual(xmpp.join.getCall(0).args[2], { history: undefined }, 'keeps the server history');
+  });
+
+  test('#prepareChannel keeps the room history when room info fails', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], xmpp
+    });
+
+    const promise = service.prepareChannel(channel);
+    await flush();
+    service.updateChannelRoomInfo({ actor: { id: channel.sockethubChannelId }, error: 'boom' });
+    await promise;
+
+    assert.deepEqual(xmpp.join.getCall(0).args[2], { history: undefined }, 'never lose the only history source');
+  });
+
+  test('#createChannel defers the XMPP join until metadata is fetched', function (assert) {
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [], xmpp
+    });
+
+    service.createChannel(xmppAccount, 'kosmos@kosmos.chat');
+
+    assert.notOk(xmpp.join.called, 'join is deferred');
+    assert.ok(xmpp.queryRoomInfo.calledOnce, 'metadata is fetched first');
+
+    const request = service.channels[0]._roomInfoRequest;
+    clearTimeout(request.timer);
+    service.channels[0]._roomInfoRequest = null;
+  });
+
+  test('#markDisplayed persists and publishes the newest stanza-id once', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    account.canPublishDisplayed = true;
+    const channel = new Channel({ account, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'a', id: 'm1', sid: 'sid-1'
+    }), { historical: true });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'alice', content: 'b', id: 'm2', sid: 'sid-2'
+    }), { historical: true });
+
+    const storage = { setDisplayed: sinon.fake.resolves() };
+    const xmpp = { publishDisplayed: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ account ], channels: [ channel ], storage, xmpp
+    });
+
+    service.markDisplayed(channel);
+    assert.strictEqual(channel.displayedPointer.id, 'sid-2', 'tracks the newest stanza-id');
+    assert.strictEqual(channel.displayedPointer.timestamp, Date.parse('2024-02-01T00:00:00Z'));
+    assert.ok(storage.setDisplayed.calledOnce, 'persists the pointer');
+    assert.strictEqual(xmpp.publishDisplayed.getCall(0).args[1].stanzaId, 'sid-2', 'publishes to other clients');
+
+    service.markDisplayed(channel);
+    assert.ok(storage.setDisplayed.calledOnce, 'does not persist again without advancing');
+    assert.ok(xmpp.publishDisplayed.calledOnce, 'does not publish again without advancing');
+  });
+
+  test('#markDisplayed does not publish without the server capability', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    const channel = new Channel({ account, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'a', id: 'm1', sid: 'sid-1'
+    }), { historical: true });
+    const storage = { setDisplayed: sinon.fake.resolves() };
+    const xmpp = { publishDisplayed: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ account ], channels: [ channel ], storage, xmpp
+    });
+
+    service.markDisplayed(channel);
+    assert.ok(storage.setDisplayed.calledOnce, 'still persists locally');
+    assert.notOk(xmpp.publishDisplayed.called, 'does not publish');
+  });
+
+  test('#applyDisplayedPointer is forward-only and persists advances', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    const channel = new Channel({ account, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'a', id: 'm1', sid: 'sid-1'
+    }), { historical: true });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'alice', content: 'b', id: 'm2', sid: 'sid-2'
+    }), { historical: true });
+    const storage = { setDisplayed: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ account ], channels: [ channel ], storage
+    });
+
+    service.applyDisplayedPointer('kosmos@kosmos.chat', 'sid-1');
+    assert.strictEqual(channel.displayedPointer.id, 'sid-1');
+    assert.ok(storage.setDisplayed.calledOnce);
+
+    service.applyDisplayedPointer('kosmos@kosmos.chat', 'sid-unknown');
+    assert.strictEqual(channel.displayedPointer.id, 'sid-1', 'ignores an unresolvable pointer');
+    assert.ok(storage.setDisplayed.calledOnce);
+
+    service.applyDisplayedPointer('kosmos@kosmos.chat', 'sid-2');
+    assert.strictEqual(channel.displayedPointer.id, 'sid-2', 'advances forward');
+    assert.ok(storage.setDisplayed.calledTwice);
+  });
+
+  test('#applyDisplayedPointer holds an unresolvable pointer when none exists yet', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    const channel = new Channel({ account, name: 'kosmos@kosmos.chat' });
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ account ], channels: [ channel ]
+    });
+
+    service.applyDisplayedPointer('kosmos@kosmos.chat', 'sid-future');
+    assert.strictEqual(channel.displayedPointer.id, 'sid-future');
+    assert.strictEqual(channel.displayedPointer.timestamp, undefined, 'held without a timestamp');
+  });
+
+  test('#resolveDisplayedTimestamp resolves a stanza-id-only pointer', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    const channel = new Channel({ account, name: 'kosmos@kosmos.chat' });
+    channel.displayedPointer = { id: 'sid-1' };
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'a', id: 'm1', sid: 'sid-1'
+    }), { historical: true });
+
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ account ], channels: [ channel ]
+    });
+    service.resolveDisplayedTimestamp(channel);
+
+    assert.strictEqual(channel.displayedPointer.timestamp, Date.parse('2024-01-01T00:00:00Z'));
+  });
+
+  test('#handleServerInfo records the account publish capability', function (assert) {
+    const account = new XmppAccount({ nickname: 'jimmy', username: 'jimmy@kosmos.org' });
+    const service = this.owner.factoryFor('service:coms').create({ accounts: [ account ] });
+
+    service.handleServerInfo({
+      actor: { id: 'jimmy@kosmos.org', type: 'person' },
+      object: { type: 'server-info', 'xmpp:displayed': { publishOptions: true } }
+    });
+    assert.true(account.canPublishDisplayed);
+
+    service.handleServerInfo({
+      actor: { id: 'jimmy@kosmos.org', type: 'person' },
+      object: { type: 'server-info', 'xmpp:displayed': { publishOptions: false } }
+    });
+    assert.false(account.canPublishDisplayed);
+  });
+
+  test('#loadRecentHistory seeds unread from the persisted pointer', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.visible = false;
+    const cached = [
+      new Message({ type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'alice', content: 'old', id: 'c1' }),
+      new Message({ type: 'message-chat', date: new Date('2024-01-20T00:00:00Z'), nickname: 'alice', content: 'new', id: 'c2' })
+    ];
+    const storage = {
+      getCachedMessages: sinon.fake.resolves(cached),
+      getDisplayed: sinon.fake.resolves({ id: 'sid-old', timestamp: Date.parse('2024-01-15T00:00:00Z') })
+    };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const promise = service.loadRecentHistory(channel);
+    await flush();
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: true }
+    });
+    await promise;
+
+    assert.true(storage.getDisplayed.calledOnce, 'reads the persisted pointer');
+    assert.true(channel.historyLoaded, 'marks history as loaded');
+    assert.true(channel.unreadMessages, 'has a cached message newer than the pointer');
+  });
+
+  test('#loadRecentHistory does not reload an already-loaded channel', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.historyLoaded = true;
+    const storage = {
+      getCachedMessages: sinon.fake.resolves([]),
+      getDisplayed: sinon.fake.resolves(null)
+    };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp: { queryHistory: sinon.fake() }
+    });
+
+    await service.loadRecentHistory(channel);
+
+    assert.notOk(storage.getCachedMessages.called, 'no cache read after the first load');
+  });
+
 });
