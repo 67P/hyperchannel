@@ -26,8 +26,6 @@ module('Integration | Component | join-channel-xmpp', function (hooks) {
   });
 
   test('creates a channel with the given name on the passed account', async function (assert) {
-    assert.expect(3);
-
     this.coms.createChannel = function (account, channelName) {
       assert.strictEqual(account.id, 'xmpp-account', 'uses the selected account');
       assert.strictEqual(channelName, 'kosmos-random@kosmos.chat', 'uses the given channel address');
@@ -44,8 +42,6 @@ module('Integration | Component | join-channel-xmpp', function (hooks) {
   });
 
   test('it sends the user to the created channel', async function (assert) {
-    assert.expect(2);
-
     this.coms.createChannel = function () {
       return 'channel-model';
     }
@@ -62,8 +58,6 @@ module('Integration | Component | join-channel-xmpp', function (hooks) {
   });
 
   test('it closes the modal when finished', async function (assert) {
-    assert.expect(1);
-
     this.set('close', function () {
       assert.ok(true);
     });

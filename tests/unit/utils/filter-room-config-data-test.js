@@ -11,7 +11,7 @@ module('Unit | Utility | filter room config data', function () {
     assert.ok(filtered, 'filteredRoomConfigData is not null');
     assert.notOk(filtered.roomname, 'roomname should be filtered out');
     assert.ok(filtered.changesubject, 'changesubject should be retained');
-    assert.strictEqual(filtered.changesubject.value, true);
+    assert.true(filtered.changesubject.value);
   });
 
   test('returns null if only roomname is present', function (assert) {

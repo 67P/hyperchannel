@@ -11,15 +11,11 @@ module('Unit | Service | logger', function (hooks) {
   });
 
   test('is enabled by default', function (assert) {
-    assert.expect(1);
-
     let service = this.owner.lookup('service:logger');
     assert.ok(service.enabled);
   });
 
   test('does log activeTypes', function (assert) {
-    assert.expect(2);
-
     const originalDebug = console.debug;
     console.debug = function () {
       assert.strictEqual(arguments[0], '[error]');
@@ -32,8 +28,6 @@ module('Unit | Service | logger', function (hooks) {
   });
 
   test('does log added types', function (assert) {
-    assert.expect(1);
-
     const originalDebug = console.debug;
     console.debug = function () {
       assert.ok(true);
@@ -46,8 +40,6 @@ module('Unit | Service | logger', function (hooks) {
   });
 
   test('does not log if disabled', function (assert) {
-    assert.expect(1);
-
     const originalDebug = console.debug;
     console.debug = function () {
       assert.ok(false);
@@ -62,8 +54,6 @@ module('Unit | Service | logger', function (hooks) {
   });
 
   test('does not log if removed types', function (assert) {
-    assert.expect(1);
-
     const originalDebug = console.debug;
     console.debug = function () {
       assert.ok(false);

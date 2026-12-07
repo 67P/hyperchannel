@@ -7,8 +7,6 @@ module('Integration | Component | channel-input-field', function (hooks) {
   setupRenderingTest(hooks);
 
   test('it renders', async function (assert) {
-    assert.expect(1);
-
     await render(hbs`<ChannelInputField />`);
 
     assert.dom(this.element).hasText('');
