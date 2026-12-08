@@ -103,6 +103,23 @@ Backfilled history is merged with — and deduplicated against — the live
 messages, and never marks a channel unread. IRC rooms keep reading the public
 Kosmos logs; IRC direct messages read the private cache.
 
+### Read state
+
+A channel's read position is stored per channel in the same private cache (the
+`chat-messages` module's `displayed` document: the stanza-id of the last
+displayed message plus its timestamp) and is synchronized across the user's
+clients with [XEP-0490](https://xmpp.org/extensions/xep-0490.html) — the
+displayed state is caught up on connect, published when a channel is displayed,
+and applied from other clients' changes. Unread flags are recomputed from the
+loaded messages against that pointer, so read state survives a relaunch.
+
+Before joining an XMPP room, its metadata (disco#info) is fetched. If the room
+advertises MAM (`urn:xmpp:mam:2`), the join requests no discussion history
+(`<history maxchars="0"/>`) — the private cache and MAM backfill replace it,
+which stops the room replaying already-read messages on every relaunch. The
+same metadata fetch is the seam for a future join dialog (members-only and
+password-protected rooms).
+
 ## Further Reading / Useful Links
 
 * [ember.js](https://emberjs.com/)

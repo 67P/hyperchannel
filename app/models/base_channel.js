@@ -40,6 +40,18 @@ export default class BaseChannel {
   @tracked historyFetchStartedAt = null;
   @tracked cacheExhausted = false;
   @tracked mamExhausted = false;
+  // Read state: the last message the user displayed, `{ id, timestamp }` (the
+  // XEP-0490 stanza-id plus its time), persisted in the private cache. When only
+  // the stanza-id is known (an incoming pointer not yet resolved to a message)
+  // it is held without a timestamp and does not affect unread math until the
+  // message is found, per XEP-0490 §5.1.
+  @tracked displayedPointer = null;
+  @tracked historyLoaded = false;
+  // Room metadata, fetched before joining (see coms.prepareChannel). Drives the
+  // history-suppression decision now and a future join dialog.
+  @tracked mamEnabled = false;
+  @tracked membersOnly = false;
+  @tracked passwordRequired = false;
 
   constructor (props) {
     Object.assign(this, props);
@@ -179,8 +191,9 @@ export default class BaseChannel {
     this.messages.push(message);
 
     // Historical (cached/backfilled) messages must not mark a background
-    // channel unread or fire mention highlights.
-    if (!this.visible && !historical) {
+    // channel unread or fire mention highlights. A live message counts only
+    // when it is newer than the displayed pointer and is not one of our own.
+    if (!this.visible && !historical && this.isUnreadMessage(message)) {
       this.unreadMessages = true;
       if (message.content.match(this.account.nickname)) {
         this.unreadMentions = true;
@@ -188,6 +201,53 @@ export default class BaseChannel {
     }
 
     return true;
+  }
+
+  /**
+   * Whether a message is newer than the displayed (read) pointer. With no
+   * resolved pointer everything counts as newer, preserving the behavior from
+   * before read state existed.
+   */
+  isAfterDisplayed (message) {
+    const pointer = this.displayedPointer;
+    if (isEmpty(pointer) || typeof pointer.timestamp !== 'number') {
+      return true;
+    }
+    return new Date(message.date).getTime() > pointer.timestamp;
+  }
+
+  /** Whether a message should count toward the channel's unread state. */
+  isUnreadMessage (message) {
+    if (message.type === 'date-headline') { return false; }
+    if (message.nickname === this.account.nickname) { return false; }
+    return this.isAfterDisplayed(message);
+  }
+
+  /**
+   * Recomputes the unread/mention flags from the loaded messages against the
+   * displayed pointer. A visible channel is always considered read; without a
+   * resolved pointer (or before any read position exists) the flags are left
+   * as-is, so cached history is never resurrected as unread.
+   */
+  refreshUnread () {
+    if (this.visible) {
+      this.unreadMessages = false;
+      this.unreadMentions = false;
+      return;
+    }
+    const pointer = this.displayedPointer;
+    if (isEmpty(pointer) || typeof pointer.timestamp !== 'number') { return; }
+    let unread = false;
+    let mentions = false;
+    for (const message of this.messages) {
+      if (!this.isUnreadMessage(message)) { continue; }
+      unread = true;
+      if (message.content && message.content.match(this.account.nickname)) {
+        mentions = true;
+      }
+    }
+    this.unreadMessages = unread;
+    this.unreadMentions = mentions;
   }
 
   /**

@@ -25,6 +25,16 @@ function stubChatMessages (service, behavior = {}) {
       return Promise.resolve(behavior.meta ?? null);
     }
 
+    getDisplayed () {
+      if (behavior.getDisplayed) { return behavior.getDisplayed(); }
+      return Promise.resolve(behavior.displayed ?? null);
+    }
+
+    setDisplayed (pointer) {
+      calls.setDisplayed = pointer;
+      return Promise.resolve(true);
+    }
+
     openArchive (date) {
       return {
         addMessages: (messages) => {
@@ -149,4 +159,35 @@ module('Unit | Service | remotestorage', function (hooks) {
     assert.strictEqual(calls.options.name, 'party@conference.kosmos.chat%2Falice');
     assert.strictEqual(calls.options.type, 'person');
   });
+
+  test('#getDisplayed maps the module displayed document', async function (assert) {
+    const service = this.owner.lookup('service:remotestorage');
+    stubChatMessages(service, { displayed: { id: 'sid-1', timestamp: 123 } });
+    const channel = new Channel({ account: ircAccount, name: '#kosmos' });
+
+    const pointer = await service.getDisplayed(channel);
+
+    assert.deepEqual(pointer, { id: 'sid-1', timestamp: 123 });
+  });
+
+  test('#getDisplayed returns null when unset or on error', async function (assert) {
+    const service = this.owner.lookup('service:remotestorage');
+    stubChatMessages(service, { getDisplayed: () => Promise.reject(new Error('offline')) });
+    const channel = new Channel({ account: ircAccount, name: '#kosmos' });
+
+    assert.strictEqual(await service.getDisplayed(channel), null, 'returns null on error');
+  });
+
+  test('#setDisplayed stores only a resolved pointer', async function (assert) {
+    const service = this.owner.lookup('service:remotestorage');
+    const calls = stubChatMessages(service);
+    const channel = new Channel({ account: ircAccount, name: '#kosmos' });
+
+    await service.setDisplayed(channel, { id: 'sid-1', timestamp: 456 });
+    assert.deepEqual(calls.setDisplayed, { id: 'sid-1', timestamp: 456 });
+
+    await service.setDisplayed(channel, { id: 'sid-1' });
+    assert.deepEqual(calls.setDisplayed, { id: 'sid-1', timestamp: 456 }, 'ignores a pointer without a timestamp');
+  });
+
 });

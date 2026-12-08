@@ -181,7 +181,7 @@ importers:
         version: 3.6.0
       remotestorage-module-chat-messages:
         specifier: git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#refs/pull/12/head
-        version: git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#e416f130ac37484e5adbc0478c316524a661b984
+        version: git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#493ff2e2cd6e98b110466bd64dc44250f04ac15f
       remotestoragejs:
         specifier: ^2.0.0-beta.10
         version: 2.0.0-beta.10
@@ -4322,8 +4322,8 @@ packages:
     resolution: {integrity: sha512-ycwFAS14Jw4mppvmK4GR/J6u3WpWpjkEApehuHtLc/8VpPNpDMbQ4WjqwplXifGeyKOzHSFLmSPqzksDQE2Sfg==}
     hasBin: true
 
-  remotestorage-module-chat-messages@git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#e416f130ac37484e5adbc0478c316524a661b984:
-    resolution: {commit: e416f130ac37484e5adbc0478c316524a661b984, repo: https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git, type: git}
+  remotestorage-module-chat-messages@git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#493ff2e2cd6e98b110466bd64dc44250f04ac15f:
+    resolution: {commit: 493ff2e2cd6e98b110466bd64dc44250f04ac15f, repo: https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git, type: git}
     version: 3.0.0
     engines: {node: '>=22'}
 
@@ -9965,7 +9965,7 @@ snapshots:
     dependencies:
       jsesc: 3.1.0
 
-  remotestorage-module-chat-messages@git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#e416f130ac37484e5adbc0478c316524a661b984: {}
+  remotestorage-module-chat-messages@git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#493ff2e2cd6e98b110466bd64dc44250f04ac15f: {}
 
   remotestoragejs@2.0.0-beta.10:
     dependencies:

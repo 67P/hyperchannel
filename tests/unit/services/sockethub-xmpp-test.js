@@ -86,6 +86,32 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     assert.notOk(channel.userList.includes('walter'));
   });
 
+  test('#handlePresenceUpdate marks the channel connected on its own self-presence', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService });
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/jimmy', type: 'room' },
+      object: { presence: 'online' }
+    });
+    assert.true(channel.connected, 'own join presence marks the channel connected');
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/walter', type: 'room' },
+      object: { presence: 'online' }
+    });
+    assert.true(channel.connected, 'another occupant does not disconnect it');
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/jimmy', type: 'room' },
+      object: { presence: 'offline' }
+    });
+    assert.false(channel.connected, 'own leave presence marks it disconnected');
+  });
+
   test('#findOrCreateChannelForMessage returns the channel for a given message', function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
     const comsService = this.owner.factoryFor('service:coms').create({
@@ -448,5 +474,69 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
 
     assert.true(storage.cacheChatMessages.calledOnce, 'history is still cached');
     assert.false(channel.unreadMessages, 'history does not mark the channel unread');
+  });
+
+  function xmppServiceWithSocket (context) {
+    const channel = new Channel({ account: xmppAccount, name: 'elsalvador@chat.hackerbeach.org' });
+    const coms = context.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const mockSockethub = createMockSockethubService();
+    const xmpp = context.owner.factoryFor('service:sockethub-xmpp').create({
+      sockethub: mockSockethub, coms
+    });
+    const socketEmitSpy = sinon.spy(mockSockethub.client.socket, 'emit');
+    return { channel, xmpp, socketEmitSpy };
+  }
+
+  test('#join requests no discussion history only when asked', function (assert) {
+    const { channel, xmpp, socketEmitSpy } = xmppServiceWithSocket(this);
+
+    xmpp.join(channel, 'room', { history: false });
+    let job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'join', 'job type is join');
+    assert.strictEqual(job.object.type, 'join', 'join object type');
+    assert.false(job.object.history, 'requests no discussion history');
+
+    socketEmitSpy.resetHistory();
+    xmpp.join(channel, 'room');
+    job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.object.history, undefined, 'no history option by default');
+  });
+
+  test('#publishDisplayed emits an update/displayed job', function (assert) {
+    const { channel, xmpp, socketEmitSpy } = xmppServiceWithSocket(this);
+
+    xmpp.publishDisplayed(channel, { stanzaId: 'sid-1' });
+
+    const job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'update', 'job type is update');
+    assert.strictEqual(job.object.type, 'displayed', 'object type is displayed');
+    assert.strictEqual(job.object.stanzaId, 'sid-1', 'carries the stanza-id');
+    assert.true(job.object.publishOptions, 'confirms publish-options');
+    assert.strictEqual(job.target.id, 'elsalvador@chat.hackerbeach.org');
+    assert.strictEqual(job.target.type, 'room');
+  });
+
+  test('#setPresence / #queryServerInfo / #requestDisplayed emit the expected jobs', function (assert) {
+    const { xmpp, socketEmitSpy } = xmppServiceWithSocket(this);
+
+    xmpp.setPresence(xmppAccount, 'online');
+    let job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'update');
+    assert.strictEqual(job.object.type, 'presence');
+    assert.strictEqual(job.object.presence, 'online');
+
+    socketEmitSpy.resetHistory();
+    xmpp.queryServerInfo(xmppAccount);
+    job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'query');
+    assert.strictEqual(job.object.type, 'server-info');
+
+    socketEmitSpy.resetHistory();
+    xmpp.requestDisplayed(xmppAccount);
+    job = socketEmitSpy.getCall(0).args[1];
+    assert.strictEqual(job.type, 'query');
+    assert.strictEqual(job.object.type, 'displayed');
   });
 });

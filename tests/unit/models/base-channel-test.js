@@ -625,4 +625,83 @@ module('Unit | Model | base-channel', function (hooks) {
       type: 'message-chat', date: new Date(), nickname: 'a', content: 'x'
     })));
   });
+
+  //
+  // Read state (XEP-0490)
+  //
+
+  test('#isAfterDisplayed is true without a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const message = () => new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'), nickname: 'a', content: 'x'
+    });
+
+    assert.true(channel.isAfterDisplayed(message()), 'no pointer');
+    channel.displayedPointer = { id: 'sid-1' }; // unresolved (stanza-id only)
+    assert.true(channel.isAfterDisplayed(message()), 'an unresolved pointer is ignored');
+  });
+
+  test('#isAfterDisplayed compares against a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+
+    assert.false(channel.isAfterDisplayed(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'a', content: 'old'
+    })), 'older than the pointer');
+    assert.true(channel.isAfterDisplayed(new Message({
+      type: 'message-chat', date: new Date('2024-01-20T00:00:00Z'), nickname: 'a', content: 'new'
+    })), 'newer than the pointer');
+  });
+
+  test('#isUnreadMessage excludes our own messages and date headlines', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    assert.false(channel.isUnreadMessage(new Message({ type: 'date-headline', date: new Date() })));
+    assert.false(channel.isUnreadMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy', content: 'mine'
+    })), 'our own message');
+    assert.true(channel.isUnreadMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'theirs'
+    })));
+  });
+
+  test('#addMessage does not mark a message at or before the pointer unread', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'alice', content: 'old', id: 'm1'
+    }));
+
+    assert.false(channel.unreadMessages, 'already displayed');
+  });
+
+  test('#refreshUnread leaves flags untouched without a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'hi', id: 'm1'
+    }));
+    assert.true(channel.unreadMessages);
+
+    channel.refreshUnread();
+    assert.true(channel.unreadMessages, 'does not resurrect or clear without a pointer');
+  });
+
+  test('#refreshUnread recomputes from the messages against a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.messages.push(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'alice', content: 'old', id: 'm1'
+    }));
+    channel.messages.push(new Message({
+      type: 'message-chat', date: new Date('2024-01-20T00:00:00Z'), nickname: 'alice', content: 'new', id: 'm2'
+    }));
+
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+    channel.refreshUnread();
+    assert.true(channel.unreadMessages, 'a message is newer than the pointer');
+
+    channel.displayedPointer = { id: 'sid-2', timestamp: Date.parse('2024-01-25T00:00:00Z') };
+    channel.refreshUnread();
+    assert.false(channel.unreadMessages, 'the pointer covers every message');
+  });
 });
