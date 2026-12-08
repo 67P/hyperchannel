@@ -115,4 +115,32 @@ module('Unit | Utility | chat message mapping', function () {
 
     assert.strictEqual(messageKey(cached), messageKey(live));
   });
+
+  test('#chatMessageFromChannelMessage reuses the live message timestamp', function (assert) {
+    // No `published`: the live mapping assigns the clock. The cache record must
+    // reuse that exact timestamp, not read the clock again (which could cross a
+    // millisecond boundary and duplicate the message on reload).
+    const live = channelMessageFromSockethubObject({
+      actor: { id: 'raucao@irc.libera.chat', type: 'person', name: 'raucao' },
+      object: { type: 'message', content: 'hey' }
+    });
+
+    assert.strictEqual(chatMessageFromChannelMessage(live).timestamp, live.date.getTime());
+  });
+
+  test('round-tripping a live message through the cache keeps the key stable', function (assert) {
+    const sockethubMessage = {
+      actor: { id: 'room@conference.example.org/alice', type: 'person', name: 'alice' },
+      object: { type: 'message', content: 'hello', id: 'msg-1', 'xmpp:stanza-id': 'sid-1' },
+      published: '2023-01-02T03:04:05Z'
+    };
+
+    // The production write path: the live activity becomes a Message and the
+    // cache record is derived from *that* Message (reusing its timestamp), then
+    // reloaded from the cache.
+    const live = channelMessageFromSockethubObject(sockethubMessage);
+    const cached = channelMessageFromChatMessage(chatMessageFromChannelMessage(live));
+
+    assert.strictEqual(messageKey(cached), messageKey(live));
+  });
 });

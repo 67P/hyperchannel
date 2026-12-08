@@ -2,7 +2,7 @@ import Service, { service } from '@ember/service';
 import { isEmpty } from '@ember/utils';
 import UserChannel from 'hyperchannel/models/user_channel';
 import channelMessageFromSockethubObject from 'hyperchannel/utils/channel-message-from-sockethub-object';
-import { chatMessageFromSockethubObject } from 'hyperchannel/utils/chat-message-mapping';
+import { chatMessageFromChannelMessage } from 'hyperchannel/utils/chat-message-mapping';
 
 /**
  * This service provides helpers for SocketHub IRC communications
@@ -188,7 +188,10 @@ export default class SockethubIrcService extends Service {
     const historical = channel.isHistoricalMessage(channelMessage);
 
     if (channel.addMessage(channelMessage, { historical })) {
-      this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
+      // Persist the timestamp already assigned to `channelMessage` (the module
+      // reads its own clock, which could cross a millisecond boundary and give
+      // the cached copy a different key, duplicating the message on reload).
+      this.storage.cacheChatMessages(channel, [chatMessageFromChannelMessage(channelMessage)]);
     }
   }
 

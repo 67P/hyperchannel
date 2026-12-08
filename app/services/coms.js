@@ -801,25 +801,39 @@ export default class ComsService extends Service {
     const oldest = this.oldestChatMessage(channel);
 
     if (oldest && !channel.cacheExhausted) {
-      const until = new Date(new Date(oldest.date).getTime() - 1);
+      // `until` is inclusive in the chat-messages module, so query *at* the
+      // boundary timestamp (rather than a millisecond before it) and rely on
+      // deduplication, so a page boundary that splits messages sharing a
+      // timestamp does not skip the rest of the ties. The window grows (bounded)
+      // while a whole page is already-known ties, so a run of ties longer than
+      // the limit still advances to strictly older messages.
+      const until = new Date(oldest.date);
       let added = 0;
+      let window = limit;
+      let exhausted = false;
       try {
-        const cached = await this.storage.getCachedMessages(channel, { until, limit });
-        for (const message of cached) {
-          if (channel.addMessage(message, { historical: true })) added += 1;
-        }
-        channel.cacheExhausted = cached.length < limit;
-        if (!channel.cacheExhausted) {
-          channel.hasOlderMessages = true;
-          return { added, hasMore: true };
-        }
-        if (added > 0) {
-          // Reveal this last cached page; the next call pages MAM (if allowed).
-          channel.hasOlderMessages = allowMam && !channel.mamExhausted;
-          return { added, hasMore: channel.hasOlderMessages };
+        for (let attempt = 0; attempt <= 4; attempt += 1) {
+          const cached = await this.storage.getCachedMessages(channel, { until, limit: window });
+          added = 0;
+          for (const message of cached) {
+            if (channel.addMessage(message, { historical: true })) added += 1;
+          }
+          exhausted = cached.length < window;
+          if (added > 0 || exhausted) { break; }
+          window *= 2;
         }
       } catch (err) {
         this.log('error', 'Failed to load older cached messages', err);
+      }
+      channel.cacheExhausted = exhausted;
+      if (!exhausted) {
+        channel.hasOlderMessages = true;
+        return { added, hasMore: true };
+      }
+      if (added > 0) {
+        // Reveal this last cached page; the next call pages MAM (if allowed).
+        channel.hasOlderMessages = allowMam && !channel.mamExhausted;
+        return { added, hasMore: channel.hasOlderMessages };
       }
     }
 
@@ -853,7 +867,17 @@ export default class ComsService extends Service {
     // A client correlation token, echoed by the server in the completion, so a
     // late completion from a timed-out request cannot resolve a newer one.
     const queryId = generateMessageId();
-    const request = { lengthBefore, queryId, timer: null, resolve: null };
+    const request = {
+      lengthBefore,
+      queryId,
+      timer: null,
+      resolve: null,
+      // A `before: true` query refreshes the newest page. Its completion only
+      // seeds the backwards frontier when none exists yet and must not clobber
+      // it, or re-opening a channel would redownload every loaded page (see
+      // handleHistoryCompletion).
+      isLatest: options.before === true
+    };
 
     const completion = new Promise((resolve) => { request.resolve = resolve; });
 
@@ -916,8 +940,15 @@ export default class ComsService extends Service {
     if (message.error) {
       this.log('xmpp', 'MAM history request failed', message.error);
     } else {
-      channel.mamCursor = message.object.first ?? null;
-      channel.mamExhausted = message.object.complete !== false;
+      // A latest-page refresh (before: true) only seeds the backwards frontier
+      // when none exists yet. It must not overwrite a deeper backwards cursor or
+      // re-enable an already-exhausted archive, or switching a deeply-read
+      // channel away and back would redownload every loaded page and reset
+      // exhaustion.
+      if (!request.isLatest || channel.mamCursor === null) {
+        channel.mamCursor = message.object.first ?? null;
+        channel.mamExhausted = message.object.complete !== false;
+      }
       // Older messages may still be in the cache even when MAM is exhausted.
       channel.hasOlderMessages = !channel.cacheExhausted || !channel.mamExhausted;
     }

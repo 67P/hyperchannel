@@ -252,6 +252,35 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     assert.true(storage.cacheChatMessages.called, 'the archived message is cached');
   });
 
+  test('#addMessageToChannel normalizes a self-authored 1:1 MAM result to our nickname', function (assert) {
+    const channel = new UserChannel({ account: xmppAccount, name: 'walter@kosmos.org' });
+    // Live/locally cached copy of our own sent message.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'jimmy', content: 'hi there', id: 'hc-1'
+    }));
+
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'jimmy@kosmos.org/hyperchannel', type: 'person' },
+      target: { id: 'walter@kosmos.org', type: 'person' },
+      object: { type: 'message', content: 'hi there', id: 'hc-1', 'xmpp:mam': {} },
+      published: '2024-01-01T00:00:00.000Z'
+    });
+
+    assert.strictEqual(
+      channel.messages.filter(m => m.type === 'message-chat' && m.content === 'hi there').length,
+      1,
+      'dedupes the archived copy against the live one'
+    );
+    assert.notOk(storage.cacheChatMessages.called, 'does not cache the duplicate archived copy');
+  });
+
   test('#addMessageToChannel caches a message correction', function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'kosmos-dev@kosmos.chat' });
     channel.messages.push(new Message({

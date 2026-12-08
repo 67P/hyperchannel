@@ -40,6 +40,11 @@ export default class BaseChannel {
   @tracked historyFetchStartedAt = null;
   @tracked cacheExhausted = false;
   @tracked mamExhausted = false;
+  // Corrections (XEP-0308) whose original has not been loaded yet, keyed by
+  // author + replaced id. Cache/MAM paging is newest-first, so an edit can
+  // arrive before its target; the pending edit is applied when the original
+  // arrives. See replaceMessage / addMessage.
+  _pendingCorrections = new Map();
   // Read state: the last message the user displayed, `{ id, timestamp }` (the
   // XEP-0490 stanza-id plus its time), persisted in the private cache. When only
   // the stanza-id is known (an incoming pointer not yet resolved to a message)
@@ -190,6 +195,10 @@ export default class BaseChannel {
 
     this.messages.push(message);
 
+    // An edit may have arrived before its original (cache/MAM pagination is
+    // newest-first); apply it now that the original is present.
+    this._applyPendingCorrection(message);
+
     // Historical (cached/backfilled) messages must not mark a background
     // channel unread or fire mention highlights. A live message counts only
     // when it is newer than the displayed pointer and is not one of our own.
@@ -254,7 +263,10 @@ export default class BaseChannel {
    * Whether the message is already in the channel. Besides the stable
    * `messageKey`, match a client `id` seen live against the same id carried by
    * the MAM copy of that message (which also has a server `sid`, so it would
-   * otherwise hash to a different key).
+   * otherwise hash to a different key). The client-id fallback is only used
+   * when at least one of the two lacks a server id: client ids can be reused
+   * after a client restart, so two distinct archived messages with different
+   * stanza ids must not be merged just because their client id coincides.
    */
   hasMessage (message) {
     if (this.messages.some(m => m.key === message.key)) {
@@ -264,7 +276,8 @@ export default class BaseChannel {
       return this.messages.some(m =>
         m.type !== 'date-headline' &&
         m.id === message.id &&
-        m.nickname === message.nickname
+        m.nickname === message.nickname &&
+        (!m.sid || !message.sid)
       );
     }
     return false;
@@ -285,6 +298,8 @@ export default class BaseChannel {
    * returns that original (or null when it is not in the channel). The original
    * is matched by author and client id anywhere in the channel, not just the
    * last message, so a correction still applies when replayed from the cache.
+   * When the original is not (yet) loaded, the correction is retained and
+   * applied once that original arrives (see addMessage).
    */
   replaceMessage (newMessage) {
     const original = this.messages.find(msg =>
@@ -294,13 +309,49 @@ export default class BaseChannel {
       msg.id === newMessage.replaceId);
 
     if (!original) {
+      this._rememberPendingCorrection(newMessage);
       return null;
     }
 
-    original.content = newMessage.content;
+    this._applyCorrection(original, newMessage);
+    return original;
+  }
+
+  /** Apply a correction's content to its original and mark it edited. */
+  _applyCorrection (original, correction) {
+    original.content = correction.content;
     original.edited = true;
     // TODO replace date?
-    return original;
+  }
+
+  /**
+   * Retain a correction whose original has not been loaded yet, keyed by the
+   * author + replaced id so it can be matched to the original later. Bounded so
+   * corrections whose original never arrives cannot accumulate indefinitely.
+   * @private
+   */
+  _rememberPendingCorrection (correction) {
+    if (isEmpty(correction.replaceId)) { return; }
+    const key = JSON.stringify([correction.nickname ?? '', correction.replaceId]);
+    this._pendingCorrections.set(key, correction);
+    if (this._pendingCorrections.size > 500) {
+      this._pendingCorrections.delete(this._pendingCorrections.keys().next().value);
+    }
+  }
+
+  /**
+   * Apply a retained correction to a message that has just arrived (its
+   * original), if one is waiting for it.
+   * @private
+   */
+  _applyPendingCorrection (message) {
+    if (this._pendingCorrections.size === 0 || !isPresent(message.id)) { return; }
+    const key = JSON.stringify([message.nickname ?? '', message.id]);
+    const correction = this._pendingCorrections.get(key);
+    if (correction) {
+      this._applyCorrection(message, correction);
+      this._pendingCorrections.delete(key);
+    }
   }
 
   confirmPendingMessage (content) {

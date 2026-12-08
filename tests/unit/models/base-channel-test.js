@@ -382,6 +382,46 @@ module('Unit | Model | base-channel', function (hooks) {
     );
   });
 
+  test('#addMessage keeps distinct archived messages that share a client id but have different stanza ids', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'one', id: 'reused', sid: 'sid-1'
+    }));
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-02T00:00:00Z'),
+      nickname: 'alice', content: 'two', id: 'reused', sid: 'sid-2'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      2,
+      'does not merge distinct messages just because the client id coincides'
+    );
+  });
+
+  test('#addMessage dedupes a live message against its MAM copy via the client id', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    // Live copy: has the client id but no server stanza id yet.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'jimmy', content: 'hi', id: 'hc-1'
+    }));
+    // MAM copy: same client id, plus the archive's stanza id.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'jimmy', content: 'hi', id: 'hc-1', sid: 'arch-9'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      1,
+      'dedupes once the MAM copy arrives'
+    );
+  });
+
   //
   // replaceMessage
   //
@@ -463,6 +503,31 @@ module('Unit | Model | base-channel', function (hooks) {
     assert.strictEqual(original, oldMessage, 'returns the replaced message');
     assert.strictEqual(oldMessage.content, newMessage.content, 'replaces the earlier message content');
     assert.true(oldMessage.edited, 'marks the earlier message as edited');
+  });
+
+  test('#addMessage applies a correction that arrived before its original', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    // Cache pagination is newest-first: the edit is added before its original.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-02T00:00:00Z'),
+      nickname: 'alice', content: 'fixed', id: 'corr-1', replaceId: 'orig-1'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      0,
+      'does not add the correction as a new message'
+    );
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'typo', id: 'orig-1'
+    }), { historical: true });
+
+    const original = channel.messages.find(item => item.id === 'orig-1');
+    assert.strictEqual(original.content, 'fixed', 'applies the retained correction to the original');
+    assert.true(original.edited, 'marks the original as edited');
   });
 
   //

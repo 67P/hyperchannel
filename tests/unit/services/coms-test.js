@@ -447,6 +447,60 @@ module('Unit | Service | coms', function (hooks) {
     assert.false(channel.unreadMessages, 'older cached messages do not mark the channel unread');
   });
 
+  test('#loadOlderMessages (XMPP) pages the cache at, not before, the boundary timestamp', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const boundary = new Date('2024-02-01T00:00:00Z');
+    channel.addMessage(new Message({
+      type: 'message-chat', date: boundary, nickname: 'a', content: 'newest', id: 'newest'
+    }), { historical: true });
+
+    // A second message sharing the boundary timestamp was left on an older page
+    // by the previous (exclusive) cursor; it must not be skipped.
+    const tie = new Message({
+      type: 'message-chat', date: boundary, nickname: 'a', content: 'tie', id: 'tie'
+    });
+    const storage = { getCachedMessages: sinon.fake.resolves([tie]) };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const result = await service.loadOlderMessages(channel);
+
+    assert.strictEqual(result.added, 1, 'adds the boundary tie');
+    assert.strictEqual(
+      storage.getCachedMessages.getCall(0).args[1].until.getTime(),
+      boundary.getTime(),
+      'queries at (not a millisecond before) the boundary timestamp'
+    );
+  });
+
+  test('#loadOlderMessages (XMPP) grows the cache window past a run of boundary ties', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const boundary = new Date('2024-02-01T00:00:00Z');
+    const ties = Array.from({ length: 30 }, (_, i) => new Message({
+      type: 'message-chat', date: boundary, nickname: 'a', content: `tie${i}`, id: `tie${i}`
+    }));
+    ties.forEach(m => channel.addMessage(m, { historical: true }));
+    const older = new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'), nickname: 'a', content: 'older', id: 'older'
+    });
+
+    const storage = {
+      getCachedMessages: sinon.fake((c, opts) =>
+        Promise.resolve(opts.limit <= 30 ? ties : [...ties, older]))
+    };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp
+    });
+
+    const result = await service.loadOlderMessages(channel);
+
+    assert.strictEqual(result.added, 1, 'advances to a strictly older message');
+    assert.ok(storage.getCachedMessages.callCount >= 2, 'grows the window when a whole page is duplicates');
+  });
+
   test('#loadOlderMessages (XMPP) falls back to MAM and advances the cursor', async function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
     channel.addMessage(new Message({
@@ -584,6 +638,45 @@ module('Unit | Service | coms', function (hooks) {
       object: { type: 'mam', complete: true, first: 'arch-2', queryId: 'q2' }
     });
     assert.false(channel.hasOlderMessages, 'both sources exhausted');
+  });
+
+  test('#handleHistoryCompletion keeps the backwards frontier on a latest-page refresh', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    // A channel already read deeply: a backwards cursor and an exhausted archive.
+    channel.mamCursor = 'arch-deep';
+    channel.mamExhausted = true;
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    channel._historyRequest = {
+      lengthBefore: 0, queryId: 'q1', isLatest: true, timer: null, resolve: sinon.fake()
+    };
+
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: false, first: 'arch-newest', queryId: 'q1' }
+    });
+
+    assert.strictEqual(channel.mamCursor, 'arch-deep', 'keeps the deeper backwards cursor');
+    assert.true(channel.mamExhausted, 'does not re-enable an exhausted archive');
+  });
+
+  test('#handleHistoryCompletion seeds the backwards frontier from the first latest page', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    channel._historyRequest = {
+      lengthBefore: 0, queryId: 'q1', isLatest: true, timer: null, resolve: sinon.fake()
+    };
+
+    service.handleHistoryCompletion({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'mam', complete: false, first: 'arch-oldest-of-newest', queryId: 'q1' }
+    });
+
+    assert.strictEqual(channel.mamCursor, 'arch-oldest-of-newest', 'seeds the cursor when none exists yet');
+    assert.false(channel.mamExhausted, 'the archive has more history');
   });
 
   test('#handleHistoryCompletion ignores a completion for a stale query', function (assert) {

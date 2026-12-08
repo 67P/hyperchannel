@@ -2,7 +2,7 @@ import Service, { service } from '@ember/service';
 import { isEmpty, isPresent } from '@ember/utils';
 import UserChannel from 'hyperchannel/models/user_channel';
 import channelMessageFromSockethubObject from 'hyperchannel/utils/channel-message-from-sockethub-object';
-import { chatMessageFromSockethubObject } from 'hyperchannel/utils/chat-message-mapping';
+import { chatMessageFromChannelMessage } from 'hyperchannel/utils/chat-message-mapping';
 import bareJid from 'hyperchannel/utils/bare-jid';
 
 /**
@@ -219,6 +219,16 @@ export default class SockethubXmppService extends Service {
     const channel = this.findOrCreateChannelForMessage(message);
     if (!channel) return;
 
+    // The platform leaves `actor.name` unset for 1:1 activities (live carbons
+    // and MAM results), so one of our own messages would otherwise be
+    // attributed to our resource (`…/hyperchannel`) instead of our nickname.
+    // That would break author/client-id dedup against the live copy and cache a
+    // second copy of the message. Normalize self-authored activities first.
+    if (!message.actor.name &&
+        bareJid(message.actor.id) === bareJid(channel.account.sockethubPersonId)) {
+      message.actor.name = channel.account.nickname;
+    }
+
     const channelMessage = channelMessageFromSockethubObject(message);
     // Archived MAM results carry `object["xmpp:mam"]`. Sockethub broadcasts a
     // platform's emissions to every session on the instance, so ignore one
@@ -245,7 +255,10 @@ export default class SockethubXmppService extends Service {
     // but must still be persisted so the cache can replay the edit.
     const added = channel.addMessage(channelMessage, { historical });
     if (added || channelMessage.replaceId) {
-      this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
+      // Persist the timestamp already assigned to `channelMessage` (the module
+      // reads its own clock, which could cross a millisecond boundary and give
+      // the cached copy a different key, duplicating the message on reload).
+      this.storage.cacheChatMessages(channel, [chatMessageFromChannelMessage(channelMessage)]);
       // A message shown on the active channel is displayed (XEP-0490).
       if (channel.visible) { this.coms.markDisplayed(channel); }
     }
