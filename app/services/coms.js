@@ -6,6 +6,7 @@ import IrcAccount from 'hyperchannel/models/account/irc';
 import XmppAccount from 'hyperchannel/models/account/xmpp';
 import Channel from 'hyperchannel/models/channel';
 import Message from 'hyperchannel/models/message';
+import generateMessageId from 'hyperchannel/utils/generate-message-id';
 import config from 'hyperchannel/config/environment';
 
 /**
@@ -432,14 +433,18 @@ export default class ComsService extends Service {
         for (const message of cached) {
           channel.addMessage(message, { historical: true });
         }
+        // The cache returned the most recent 50; fewer means it is exhausted.
+        channel.cacheExhausted = cached.length < 50;
         // Optimistically allow paging; the MAM completion refines this.
-        if (cached.length >= 50) { channel.hasOlderMessages = true; }
+        if (!channel.cacheExhausted) { channel.hasOlderMessages = true; }
       } catch (err) {
         this.log('error', 'Failed to load cached history', err);
       }
     }
 
-    if (channel.protocol === 'XMPP') {
+    // MUC private messages have no per-occupant MAM query (the platform
+    // archives the room), so only the private cache is backfilled for them.
+    if (channel.protocol === 'XMPP' && !channel.isMucPm) {
       try {
         await this.requestHistoryPage(channel, { before: true, max: 50 });
       } catch (err) {
@@ -474,7 +479,17 @@ export default class ComsService extends Service {
    */
   async loadOlderMessages (channel, options = {}) {
     if (channel.protocol === 'XMPP') {
-      return this.loadOlderXmppMessages(channel, options);
+      // MUC private messages have no per-occupant server archive, so never
+      // issue a MAM query for them (the platform would target the room).
+      return this.loadOlderCachedMessages(channel, {
+        ...options,
+        allowMam: !channel.isMucPm
+      });
+    }
+
+    if (this.shouldReadPrivateCache(channel)) {
+      // IRC DMs read the private cache and have no server archive to page.
+      return this.loadOlderCachedMessages(channel, { ...options, allowMam: false });
     }
 
     if (isEmpty(channel.searchedPreviousLogsUntilDate)) {
@@ -490,15 +505,19 @@ export default class ComsService extends Service {
   }
 
   /**
-   * XMPP history paging: read older messages from the private cache first, then
-   * request the next MAM page from the server.
+   * Pages older messages from the private cache, then — when `allowMam` and the
+   * cache is exhausted — requests the next MAM page from the server.
+   *
+   * Cache and MAM exhaustion are tracked separately, so an exhausted server
+   * archive (which may retain less than remoteStorage) never hides older
+   * cached messages.
    * @private
    */
-  async loadOlderXmppMessages (channel, options = {}) {
-    const limit = options.limit || 30;
+  async loadOlderCachedMessages (channel, options = {}) {
+    const { allowMam = false, limit = 30 } = options;
     const oldest = this.oldestChatMessage(channel);
 
-    if (oldest) {
+    if (oldest && !channel.cacheExhausted) {
       const until = new Date(new Date(oldest.date).getTime() - 1);
       let added = 0;
       try {
@@ -506,16 +525,28 @@ export default class ComsService extends Service {
         for (const message of cached) {
           if (channel.addMessage(message, { historical: true })) added += 1;
         }
-        if (cached.length >= limit) {
+        channel.cacheExhausted = cached.length < limit;
+        if (!channel.cacheExhausted) {
           channel.hasOlderMessages = true;
           return { added, hasMore: true };
+        }
+        if (added > 0) {
+          // Reveal this last cached page; the next call pages MAM (if allowed).
+          channel.hasOlderMessages = allowMam && !channel.mamExhausted;
+          return { added, hasMore: channel.hasOlderMessages };
         }
       } catch (err) {
         this.log('error', 'Failed to load older cached messages', err);
       }
     }
 
-    if (channel.hasOlderMessages === false) {
+    if (!allowMam) {
+      channel.hasOlderMessages = !channel.cacheExhausted;
+      return { added: 0, hasMore: channel.hasOlderMessages };
+    }
+
+    if (channel.mamExhausted) {
+      channel.hasOlderMessages = false;
       return { added: 0, hasMore: false };
     }
 
@@ -536,7 +567,10 @@ export default class ComsService extends Service {
     }
 
     const lengthBefore = channel.sortedMessages.length;
-    const request = { lengthBefore, timer: null, resolve: null };
+    // A client correlation token, echoed by the server in the completion, so a
+    // late completion from a timed-out request cannot resolve a newer one.
+    const queryId = generateMessageId();
+    const request = { lengthBefore, queryId, timer: null, resolve: null };
 
     const completion = new Promise((resolve) => { request.resolve = resolve; });
 
@@ -559,7 +593,7 @@ export default class ComsService extends Service {
     });
 
     try {
-      this.xmpp.queryHistory(channel, options);
+      this.xmpp.queryHistory(channel, { ...options, queryId: request.queryId });
     } catch (err) {
       clearTimeout(request.timer);
       channel._historyRequest = null;
@@ -584,6 +618,14 @@ export default class ComsService extends Service {
     const request = channel._historyRequest;
     if (!request) { return; }
 
+    // Ignore a completion that belongs to a superseded (timed-out) request: the
+    // server echoes the request's correlation token.
+    const completionQueryId = message.object?.queryId;
+    if (completionQueryId && request.queryId && completionQueryId !== request.queryId) {
+      this.log('xmpp', 'Ignoring MAM completion for a stale query', completionQueryId);
+      return;
+    }
+
     clearTimeout(request.timer);
     channel._historyRequest = null;
     channel.historyRequestPending = false;
@@ -592,7 +634,9 @@ export default class ComsService extends Service {
       this.log('xmpp', 'MAM history request failed', message.error);
     } else {
       channel.mamCursor = message.object.first ?? null;
-      channel.hasOlderMessages = message.object.complete === false;
+      channel.mamExhausted = message.object.complete !== false;
+      // Older messages may still be in the cache even when MAM is exhausted.
+      channel.hasOlderMessages = !channel.cacheExhausted || !channel.mamExhausted;
     }
 
     request.resolve({

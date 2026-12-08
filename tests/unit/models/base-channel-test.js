@@ -434,7 +434,7 @@ module('Unit | Model | base-channel', function (hooks) {
     assert.false(oldMessage.edited, 'does not mark the old message as edited');
   });
 
-  test('#replaceMessage that is not the last message', function (assert) {
+  test('#replaceMessage applies a correction to an earlier message from the same author', function (assert) {
     const channel = new BaseChannel({ account: xmppAccount });
 
     channel.messages.push(new Message({
@@ -456,12 +456,13 @@ module('Unit | Model | base-channel', function (hooks) {
       replaceId: '234abc'
     });
 
-    channel.replaceMessage(newMessage);
+    const original = channel.replaceMessage(newMessage);
 
     const oldMessage = channel.messages.find(item => item['id'] === '234abc');
 
-    assert.notEqual(oldMessage.content, newMessage.content, 'does not replace the message content');
-    assert.false(oldMessage.edited, 'does not mark the old message as edited');
+    assert.strictEqual(original, oldMessage, 'returns the replaced message');
+    assert.strictEqual(oldMessage.content, newMessage.content, 'replaces the earlier message content');
+    assert.true(oldMessage.edited, 'marks the earlier message as edited');
   });
 
   //

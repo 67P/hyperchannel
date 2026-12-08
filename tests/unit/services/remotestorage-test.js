@@ -134,4 +134,19 @@ module('Unit | Service | remotestorage', function (hooks) {
 
     assert.strictEqual(calls.archives.length, 0);
   });
+
+  test('#chatChannelFor keys a MUC private message by a path-safe occupant JID', function (assert) {
+    const service = this.owner.lookup('service:remotestorage');
+    const calls = stubChatMessages(service);
+    const channel = new UserChannel({
+      account: xmppAccount,
+      name: 'party@conference.kosmos.chat/alice',
+      isMucPm: true
+    });
+
+    service.chatChannelFor(channel);
+
+    assert.strictEqual(calls.options.name, 'party@conference.kosmos.chat%2Falice');
+    assert.strictEqual(calls.options.type, 'person');
+  });
 });

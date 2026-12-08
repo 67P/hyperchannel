@@ -185,6 +185,74 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     assert.ok(channel.connected);
   });
 
+  test('#createUserChannel preserves a MUC occupant JID when the room is joined', function (assert) {
+    const room = new Channel({ account: xmppAccount, name: 'party@conference.kosmos.chat' });
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ room ]
+    });
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService });
+
+    const channel = service.createUserChannel(xmppAccount, 'party@conference.kosmos.chat/alice');
+
+    assert.strictEqual(channel.name, 'party@conference.kosmos.chat/alice', 'preserves the occupant JID');
+    assert.strictEqual(channel.displayName, 'alice');
+    assert.true(channel.isMucPm, 'flagged as a MUC private message');
+  });
+
+  test('#addMessageToChannel does not let an archived own message confirm a pending one', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos-dev@kosmos.chat' });
+    channel.historyFetchStartedAt = Date.now();
+    const pending = new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy',
+      content: 'same text', pending: true, id: 'hc-1'
+    });
+    channel.messages.push(pending);
+
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'kosmos-dev@kosmos.chat/jimmy', type: 'person', name: 'jimmy' },
+      target: { id: 'kosmos-dev@kosmos.chat', type: 'room' },
+      object: { type: 'message', content: 'same text', id: 'arch-1', 'xmpp:stanza-id': 'sid-1' },
+      published: '2020-01-01T00:00:00.000Z'
+    });
+
+    assert.true(pending.pending, 'the pending message is not confirmed by the archived copy');
+    assert.true(channel.messages.some(m => m.sid === 'sid-1'), 'the archived message is added');
+    assert.true(storage.cacheChatMessages.called, 'the archived message is cached');
+  });
+
+  test('#addMessageToChannel caches a message correction', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos-dev@kosmos.chat' });
+    channel.messages.push(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'typo', id: 'orig-1'
+    }));
+
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'kosmos-dev@kosmos.chat/alice', type: 'person', name: 'alice' },
+      target: { id: 'kosmos-dev@kosmos.chat', type: 'room' },
+      object: { type: 'message', content: 'fixed', id: 'corr-1', 'xmpp:replace': { id: 'orig-1' } },
+      published: '2024-01-01T00:05:00.000Z'
+    });
+
+    assert.strictEqual(channel.messages.find(m => m.id === 'orig-1').content, 'fixed', 'applies the correction');
+    assert.true(storage.cacheChatMessages.calledOnce, 'caches the correction');
+    assert.strictEqual(
+      storage.cacheChatMessages.getCall(0).args[1][0]['xmpp:replace'], 'orig-1',
+      'persists the replace link');
+  });
+
   test('#transferMessage', function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'elsalvador@chat.hackerbeach.org' });
     const message = new Message({ content: 'Only 4 days until 2022!', id: 'hc-123abcde'});

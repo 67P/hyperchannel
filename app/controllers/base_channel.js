@@ -84,9 +84,11 @@ export default class BaseChannelController extends Controller {
     const message = this.createMessage(content, 'message-chat', attrs);
     // Send message job to Sockethub
     this.coms.transferMessage(this.model, message);
-    // Add message to channel (and cache it when it's a new message; the server
-    // echo, if any, is deduped/confirmed and won't persist a second copy)
-    if (this.model.addMessage(message)) {
+    // Add message to channel (and cache it when it's a new or correcting
+    // message; the server echo, if any, is deduped/confirmed and won't persist
+    // a second copy)
+    const added = this.model.addMessage(message);
+    if (added || isPresent(message.replaceId)) {
       this.storage.cacheChatMessages(this.model, [chatMessageFromChannelMessage(message)]);
     }
     // Reset message input
@@ -154,7 +156,8 @@ export default class BaseChannelController extends Controller {
 
     this.coms.transferMeMessage(this.model, message.content);
 
-    if (this.model.addMessage(message)) {
+    const added = this.model.addMessage(message);
+    if (added || isPresent(message.replaceId)) {
       this.storage.cacheChatMessages(this.model, [chatMessageFromChannelMessage(message)]);
     }
   }

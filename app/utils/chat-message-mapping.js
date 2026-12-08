@@ -25,11 +25,17 @@ export function serviceForChannel (channel) {
 
 /**
  * Channel name for the chat-messages module. XMPP DMs are keyed by the peer's
- * bare JID (resources collapse to one conversation); everything else uses the
- * channel name as-is.
+ * bare JID (resources collapse to one conversation) except for MUC private
+ * messages, whose occupant JID (`room@service/nick`) identifies a distinct
+ * conversation. That JID contains a slash, which would corrupt the module's
+ * per-day path walk, so it is encoded into a single path segment. Everything
+ * else uses the channel name as-is.
  */
 export function moduleChannelName (channel) {
   if (channel.protocol === 'XMPP' && channel.isUserChannel) {
+    if (channel.isMucPm) {
+      return channel.name.replace(/\//g, '%2F');
+    }
     return bareJid(channel.name);
   }
   return channel.name;
@@ -54,6 +60,9 @@ export function chatMessageFromSockethubObject (message) {
   if (isPresent(object['xmpp:stanza-id'])) {
     chatMessage['xmpp:stanza-id'] = object['xmpp:stanza-id'];
   }
+  if (isPresent(object['xmpp:replace']?.id)) {
+    chatMessage['xmpp:replace'] = object['xmpp:replace'].id;
+  }
   if (object.type === 'me') {
     chatMessage.type = 'action';
   }
@@ -75,6 +84,9 @@ export function chatMessageFromChannelMessage (message) {
   if (isPresent(message.sid)) {
     chatMessage['xmpp:stanza-id'] = message.sid;
   }
+  if (isPresent(message.replaceId)) {
+    chatMessage['xmpp:replace'] = message.replaceId;
+  }
   if (message.type === 'message-chat-me') {
     chatMessage.type = 'action';
   }
@@ -94,6 +106,9 @@ export function channelMessageFromChatMessage (chatMessage) {
 
   if (isPresent(chatMessage['xmpp:stanza-id'])) {
     message.sid = chatMessage['xmpp:stanza-id'];
+  }
+  if (isPresent(chatMessage['xmpp:replace'])) {
+    message.replaceId = chatMessage['xmpp:replace'];
   }
 
   return message;

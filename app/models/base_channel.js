@@ -32,10 +32,14 @@ export default class BaseChannel {
   // History paging state: `mamCursor` is the RSM `before` id for the next MAM
   // page; `historyFetchStartedAt` marks the start of a history request so
   // streamed results can be recognised as historical (and never mark the
-  // channel unread). See coms.loadRecentHistory / loadOlderMessages.
+  // channel unread). `cacheExhausted`/`mamExhausted` track the two history
+  // sources independently, so exhausting the server archive never hides older
+  // messages still in the private cache. See coms.loadOlderMessages.
   @tracked mamCursor = null;
   @tracked historyRequestPending = false;
   @tracked historyFetchStartedAt = null;
+  @tracked cacheExhausted = false;
+  @tracked mamExhausted = false;
 
   constructor (props) {
     Object.assign(this, props);
@@ -216,17 +220,27 @@ export default class BaseChannel {
            new Date(message.date).getTime() <= this.historyFetchStartedAt;
   }
 
+  /**
+   * Applies a message correction (XEP-0308) to the message it replaces and
+   * returns that original (or null when it is not in the channel). The original
+   * is matched by author and client id anywhere in the channel, not just the
+   * last message, so a correction still applies when replayed from the cache.
+   */
   replaceMessage (newMessage) {
-    const messagesFromNick = this.sortedMessages
-                                .filter(msg => msg.nickname === newMessage.nickname);
-    const lastMessage = messagesFromNick[messagesFromNick.length - 1];
+    const original = this.messages.find(msg =>
+      msg.type !== 'date-headline' &&
+      msg.nickname === newMessage.nickname &&
+      isPresent(msg.id) &&
+      msg.id === newMessage.replaceId);
 
-    if (lastMessage &&
-       (lastMessage.id === newMessage.replaceId)) {
-      lastMessage.content = newMessage.content;
-      lastMessage.edited = true;
-      // TODO replace date?
+    if (!original) {
+      return null;
     }
+
+    original.content = newMessage.content;
+    original.edited = true;
+    // TODO replace date?
+    return original;
   }
 
   confirmPendingMessage (content) {

@@ -204,16 +204,23 @@ export default class SockethubXmppService extends Service {
     const channel = this.findOrCreateChannelForMessage(message);
     if (!channel) return;
 
-    if (message.actor.name &&
+    const channelMessage = channelMessageFromSockethubObject(message);
+    const historical = channel.isHistoricalMessage(channelMessage);
+
+    // A pending own message is confirmed only by a live echo. An archived copy
+    // of our own message (from MAM) must not confirm it: its text may match a
+    // distinct pending message, and the archived copy is already deduped
+    // against the live one by (author, id).
+    if (!historical && message.actor.name &&
        (message.actor.name === channel.account.nickname)) {
       const pendingConfirmed = channel.confirmPendingMessage(message.object.content);
       if (pendingConfirmed) return;
     }
 
-    const channelMessage = channelMessageFromSockethubObject(message);
-    const historical = channel.isHistoricalMessage(channelMessage);
-
-    if (channel.addMessage(channelMessage, { historical })) {
+    // Corrections update the original in place (so addMessage returns false),
+    // but must still be persisted so the cache can replay the edit.
+    const added = channel.addMessage(channelMessage, { historical });
+    if (added || channelMessage.replaceId) {
       this.storage.cacheChatMessages(channel, [chatMessageFromSockethubObject(message)]);
     }
   }
@@ -269,7 +276,9 @@ export default class SockethubXmppService extends Service {
    *
    * @param {Channel} channel
    * @param {Object} [options] - `before` (RSM id, or true for the most recent
-   *   page) and `max` (page size)
+   *   page), `max` (page size), and `queryId` (a client correlation token the
+   *   server echoes in the completion, so a late completion can be matched to
+   *   its request).
    * @public
    */
   queryHistory (channel, options = {}) {
@@ -282,7 +291,8 @@ export default class SockethubXmppService extends Service {
       object: {
         type: 'mam',
         before: options.before,
-        max: options.max
+        max: options.max,
+        queryId: options.queryId
       }
     });
 
@@ -313,29 +323,30 @@ export default class SockethubXmppService extends Service {
         return;
       }
     } else {
-      // Direct messages are keyed by the peer's bare JID, so all resources and
-      // both live and MAM copies map to the same channel. For MAM results the
-      // `target` is the queried peer, and the message may be from the peer or
-      // from us, so derive the peer from whichever side is not our account.
+      // Direct messages are keyed by the peer's bare JID so all resources and
+      // both live and MAM copies map to the same channel — except MUC private
+      // messages, whose occupant JID identifies a single occupant and must be
+      // preserved. For MAM results the `target` is the queried peer, and the
+      // message may be from the peer or from us, so derive the peer from
+      // whichever side is not our account.
       const account = this.coms.accounts.find(acc =>
         bareJid(acc.sockethubPersonId) === bareJid(message.actor.id) ||
         bareJid(acc.sockethubPersonId) === bareJid(message.target.id)
       );
       const actorIsSelf = account &&
         bareJid(message.actor.id) === bareJid(account.sockethubPersonId);
-      const peerId = actorIsSelf
-        ? bareJid(message.target.id)
-        : bareJid(message.actor.id);
+      const peerJid = actorIsSelf ? message.target.id : message.actor.id;
+      const peerId = this.__peerChannelId(peerJid);
 
       channel = this.coms.channels.find(ch =>
-        ch.isUserChannel && bareJid(ch.sockethubChannelId) === peerId);
+        ch.isUserChannel && ch.sockethubChannelId === peerId);
 
       if (!channel) {
         if (!account) {
           console.warn('Received direct message for unknown account', message);
           return;
         }
-        channel = this.coms.createUserChannel(account, peerId);
+        channel = this.coms.createUserChannel(account, peerJid);
       }
     }
 
@@ -343,20 +354,37 @@ export default class SockethubXmppService extends Service {
   }
 
   /**
+   * The channel identity for a peer JID: the bare JID for ordinary 1:1
+   * conversations, or the full occupant JID (`room@service/nick`) for MUC
+   * private messages. Bare-stripping an occupant would merge every occupant's
+   * conversation into one and misroute outgoing messages to the room.
+   * @private
+   */
+  __peerChannelId (jid) {
+    const bare = bareJid(jid);
+    const isOccupant = jid !== bare &&
+      this.coms.channels.some(ch =>
+        !ch.isUserChannel && ch.sockethubChannelId === bare);
+    return isOccupant ? jid : bare;
+  }
+
+  /**
    * Create a direct-message channel
    *
    * @param {Account} account
-   * @param {String} jid - the peer's JID (resource is stripped)
+   * @param {String} jid - the peer's JID (an occupant JID is preserved)
    * @returns {UserChannel} user channel
    * @public
    */
   createUserChannel (account, jid) {
-    const bare = bareJid(jid);
+    const name = this.__peerChannelId(jid);
+    const isMucPm = name !== bareJid(name);
     const channel = new UserChannel({
       account: account,
-      name: bare,
-      displayName: bare.split('@')[0],
-      connected: true
+      name: name,
+      displayName: isMucPm ? name.split('/')[1] : name.split('@')[0],
+      connected: true,
+      isMucPm
     });
     return channel;
   }
