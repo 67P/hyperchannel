@@ -288,7 +288,7 @@ module('Unit | Service | coms', function (hooks) {
 
     service.updateChannelRoomInfo(roomInfoMessage);
 
-    assert.ok(channel.connected);
+    assert.notOk(channel.connected, 'room metadata does not mark the channel joined');
     assert.ok(channel.roomInfoLoaded);
     assert.strictEqual(channel.displayName, 'Kosmos Development Room');
     assert.strictEqual(channel.description, 'The main development room.');
@@ -894,4 +894,144 @@ module('Unit | Service | coms', function (hooks) {
     assert.notOk(storage.getCachedMessages.called, 'no cache read after the first load');
   });
 
+  //
+  // Background history sync
+  //
+
+  test('#prepareChannel background-loads history after joining', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const storage = {
+      getDisplayed: sinon.fake.resolves(null),
+      getCachedMessages: sinon.fake.resolves([]),
+      setDisplayed: sinon.fake.resolves()
+    };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], xmpp, storage
+    });
+    const loadSpy = sinon.spy(service, 'loadRecentHistory');
+
+    const promise = service.prepareChannel(channel);
+    await flush();
+    service.updateChannelRoomInfo({
+      actor: { id: channel.sockethubChannelId },
+      object: { type: 'room-info', features: [] }
+    });
+    await promise;
+
+    assert.ok(xmpp.join.calledOnce, 'joins');
+    assert.ok(loadSpy.calledOnce, 'loads history in the background after joining');
+  });
+
+  test('#syncChannels coalesces overlapping runs and loads each channel once', async function (assert) {
+    const a = new Channel({ account: xmppAccount, name: 'a@kosmos.chat' });
+    const b = new Channel({ account: xmppAccount, name: 'b@kosmos.chat' });
+    const storage = {
+      getDisplayed: sinon.fake.resolves(null),
+      getCachedMessages: sinon.fake.resolves([]),
+      setDisplayed: sinon.fake.resolves()
+    };
+    const xmpp = { queryHistory: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ a, b ], storage, xmpp
+    });
+    const loadSpy = sinon.spy(service, 'loadRecentHistory');
+
+    await Promise.all([ service.syncChannels(), service.syncChannels() ]);
+
+    assert.strictEqual(loadSpy.callCount, 2, 'each channel loaded once');
+    assert.notOk(a.visible);
+  });
+
+  test('#syncChannels includes the visible channel', async function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat', visible: true });
+    const storage = {
+      getDisplayed: sinon.fake.resolves(null),
+      getCachedMessages: sinon.fake.resolves([]),
+      setDisplayed: sinon.fake.resolves()
+    };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage, xmpp: { queryHistory: sinon.fake() }
+    });
+    const loadSpy = sinon.spy(service, 'loadRecentHistory');
+
+    await service.syncChannels();
+
+    assert.ok(loadSpy.calledOnce, 'the visible channel syncs too (it loads on open at startup)');
+  });
+
+  test('#baselineDisplayedPointer uses the newest stanza-id and persists once', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'a', id: 'm1', sid: 'sid-1'
+    }), { historical: true });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-02-01T00:00:00Z'),
+      nickname: 'alice', content: 'b', id: 'm2', sid: 'sid-2'
+    }), { historical: true });
+    const storage = { setDisplayed: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage
+    });
+
+    service.baselineDisplayedPointer(channel);
+    assert.strictEqual(channel.displayedPointer.id, 'sid-2');
+    assert.strictEqual(channel.displayedPointer.timestamp, Date.parse('2024-02-01T00:00:00Z'));
+    assert.ok(storage.setDisplayed.calledOnce, 'persists the baseline');
+
+    service.baselineDisplayedPointer(channel);
+    assert.ok(storage.setDisplayed.calledOnce, 'no-op once a pointer exists');
+  });
+
+  test('#baselineDisplayedPointer skips a channel with no stanza id', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'a', id: 'm1'
+    }), { historical: true });
+    const storage = { setDisplayed: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ], storage
+    });
+
+    service.baselineDisplayedPointer(channel);
+
+    assert.strictEqual(channel.displayedPointer, null, 'no baseline without a stanza id');
+    assert.notOk(storage.setDisplayed.called);
+  });
+
+  test('#handleXmppReconnect re-joins rooms and starts a sync', function (assert) {
+    const room = new Channel({ account: xmppAccount, name: 'kosmos@kosmos.chat' });
+    room.mamEnabled = true;
+    const xmpp = { join: sinon.fake(), queryRoomInfo: sinon.fake() };
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ room ], xmpp
+    });
+    const syncSpy = sinon.spy(service, 'syncChannels');
+
+    service.handleXmppReconnect();
+
+    assert.ok(xmpp.join.calledOnce, 're-joins the room');
+    assert.deepEqual(xmpp.join.getCall(0).args[2], { history: false }, 'same history policy');
+    assert.ok(syncSpy.calledOnce, 'starts a background sync');
+  });
+
+  test('#handleSockethubMessage ignores the initial connect and handles a reconnect', function (assert) {
+    const service = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: []
+    });
+    const reconnectSpy = sinon.spy(service, 'handleXmppReconnect');
+    const connectMessage = {
+      type: 'connect',
+      platform: 'xmpp',
+      actor: { id: 'jimmy@kosmos.org', type: 'person' },
+      object: { type: 'connect', status: 'online' }
+    };
+
+    service.handleSockethubMessage(connectMessage);
+    assert.notOk(reconnectSpy.called, 'the initial connect is ignored');
+
+    service.handleSockethubMessage(connectMessage);
+    assert.ok(reconnectSpy.calledOnce, 'a later connect is treated as a reconnect');
+  });
 });

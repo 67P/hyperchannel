@@ -196,10 +196,13 @@ export default class SockethubXmppService extends Service {
       return;
     }
 
+    const isSelf = username === channel.account.nickname;
     if (message.object.presence === 'offline') {
       channel.removeUser(username);
+      if (isSelf) { channel.connected = false; }
     } else {
       channel.addUser(username);
+      if (isSelf) { channel.connected = true; }
     }
 
     this.log('xmpp', 'Presence update:', message.actor.id, message.object.presence);

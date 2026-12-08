@@ -86,6 +86,32 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
     assert.notOk(channel.userList.includes('walter'));
   });
 
+  test('#handlePresenceUpdate marks the channel connected on its own self-presence', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService });
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/jimmy', type: 'room' },
+      object: { presence: 'online' }
+    });
+    assert.true(channel.connected, 'own join presence marks the channel connected');
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/walter', type: 'room' },
+      object: { presence: 'online' }
+    });
+    assert.true(channel.connected, 'another occupant does not disconnect it');
+
+    service.handlePresenceUpdate({
+      actor: { id: 'some-channel@kosmos.chat/jimmy', type: 'room' },
+      object: { presence: 'offline' }
+    });
+    assert.false(channel.connected, 'own leave presence marks it disconnected');
+  });
+
   test('#findOrCreateChannelForMessage returns the channel for a given message', function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'some-channel@kosmos.chat' });
     const comsService = this.owner.factoryFor('service:coms').create({

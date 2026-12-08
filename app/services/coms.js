@@ -37,6 +37,12 @@ export default class ComsService extends Service {
    */
   @tracked channels = new TrackedArray([]);
 
+  // Background history sync state (see syncChannels): `_syncInFlight` coalesces
+  // overlapping runs, and `_xmppOnlineSeen` records that the initial connect has
+  // been seen, so a later XMPP `connect`/online activity is a reconnection.
+  _syncInFlight = false;
+  _xmppOnlineSeen = false;
+
   get sortedChannels () {
     return [...this.channels].sort((a, b) =>
       a.name.localeCompare(b.name)
@@ -234,7 +240,6 @@ export default class ComsService extends Service {
       return;
     }
 
-    channel.connected = true;
     channel.roomInfoLoaded = true;
 
     if (message.actor && message.actor.name) {
@@ -397,6 +402,9 @@ export default class ComsService extends Service {
     this.joinChannel(channel, 'room', {
       history: channel.mamEnabled ? false : undefined
     });
+    // Backfill history in the background so missed messages appear without
+    // opening the channel (best-effort; guarded by historyLoaded).
+    this.loadRecentHistory(channel);
   }
 
   /**
@@ -527,10 +535,108 @@ export default class ComsService extends Service {
     }
 
     channel.historyLoaded = true;
-    // Resolve a stanza-id-only pointer against the loaded messages, then seed
-    // the unread flags (a visible channel is always considered read).
+    // Resolve a stanza-id-only pointer against the loaded messages, baseline a
+    // channel with no read position yet, then seed the unread flags (a visible
+    // channel is always considered read).
     this.resolveDisplayedTimestamp(channel);
+    this.baselineDisplayedPointer(channel);
     channel.refreshUnread();
+  }
+
+  /**
+   * Background-sync every XMPP channel's newest history without opening it, so
+   * missed messages show up (and badge) while the channel is inactive.
+   *
+   * Coalesced: a run already in flight is not restarted, so the initial connect
+   * and a reconnect collapse into one pass. Channels are staggered so their
+   * queries don't all fire at once. The visible channel is skipped (it loads on
+   * open); already-loaded channels catch up instead of reloading.
+   * @public
+   */
+  async syncChannels () {
+    if (this._syncInFlight) { return; }
+    this._syncInFlight = true;
+    try {
+      for (const channel of [...this.channels]) {
+        if (channel.protocol !== 'XMPP') { continue; }
+        await new Promise(resolve => setTimeout(resolve, 150));
+        // Fire-and-forget so one slow channel doesn't block the rest.
+        if (channel.historyLoaded) {
+          this.catchUpChannel(channel).catch(err =>
+            this.log('error', 'Background history catch-up failed', err));
+        } else {
+          this.loadRecentHistory(channel).catch(err =>
+            this.log('error', 'Background history load failed', err));
+        }
+      }
+    } finally {
+      this._syncInFlight = false;
+    }
+  }
+
+  /**
+   * Re-fetches a channel's newest history and re-seeds its unread state, for a
+   * channel whose history is already loaded (e.g. after a reconnect). MUC
+   * private messages have no MAM query, so only their cache is read.
+   * @public
+   */
+  async catchUpChannel (channel) {
+    if (this.shouldReadPrivateCache(channel)) {
+      try {
+        const cached = await this.storage.getCachedMessages(channel, { limit: 50 });
+        for (const message of cached) {
+          channel.addMessage(message, { historical: true });
+        }
+      } catch (err) {
+        this.log('error', 'Failed to load cached history', err);
+      }
+    }
+
+    if (channel.protocol === 'XMPP' && !channel.isMucPm) {
+      try {
+        await this.requestHistoryPage(channel, { before: true, max: 50 });
+      } catch (err) {
+        this.log('error', 'Failed to load MAM history', err);
+      }
+    }
+
+    this.resolveDisplayedTimestamp(channel);
+    this.baselineDisplayedPointer(channel);
+    channel.refreshUnread();
+  }
+
+  /**
+   * Give a channel with no read position yet a baseline pointer at its newest
+   * message that carries a stanza-id, so the first sync reads as "read" and
+   * later missed messages badge correctly. Persisted locally only — a synthetic
+   * baseline must not be published to other devices (XEP-0490 §4.2).
+   * @private
+   */
+  baselineDisplayedPointer (channel) {
+    if (isPresent(channel.displayedPointer)) { return; }
+    const message = [...channel.sortedMessages].reverse().find(m => m.sid);
+    if (!message) { return; }
+    channel.displayedPointer = {
+      id: message.sid,
+      timestamp: new Date(message.date).getTime()
+    };
+    this.storage.setDisplayed(channel, channel.displayedPointer);
+  }
+
+  /**
+   * React to an XMPP reconnection: a reconnect drops MUC membership, so re-join
+   * every room (with the same history policy) and backfill what was missed.
+   * @private
+   */
+  handleXmppReconnect () {
+    this.log('xmpp', 'Reconnected: re-joining rooms and syncing history');
+    for (const channel of this.channels) {
+      if (channel.protocol !== 'XMPP' || channel.isUserChannel) { continue; }
+      this.joinChannel(channel, 'room', {
+        history: channel.mamEnabled ? false : undefined
+      });
+    }
+    this.syncChannels();
   }
 
   /**
@@ -886,6 +992,15 @@ export default class ComsService extends Service {
     }
 
     switch (message.type) {
+      case 'connect':
+        // The platform reports every successful (re)connection. Ignore the
+        // first (the initial connect, whose channels are joined on creation)
+        // and treat a later one as a reconnect.
+        if (platform === 'xmpp' && message.object?.status === 'online') {
+          if (this._xmppOnlineSeen) { this.handleXmppReconnect(); }
+          this._xmppOnlineSeen = true;
+        }
+        break;
       case 'query':
         switch (message.object?.type) {
           case 'attendance':
