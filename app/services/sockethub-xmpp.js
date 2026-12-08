@@ -1,5 +1,5 @@
 import Service, { service } from '@ember/service';
-import { isEmpty } from '@ember/utils';
+import { isEmpty, isPresent } from '@ember/utils';
 import UserChannel from 'hyperchannel/models/user_channel';
 import channelMessageFromSockethubObject from 'hyperchannel/utils/channel-message-from-sockethub-object';
 import { chatMessageFromSockethubObject } from 'hyperchannel/utils/chat-message-mapping';
@@ -205,7 +205,16 @@ export default class SockethubXmppService extends Service {
     if (!channel) return;
 
     const channelMessage = channelMessageFromSockethubObject(message);
-    const historical = channel.isHistoricalMessage(channelMessage);
+    // Archived MAM results carry `object["xmpp:mam"]`. Sockethub broadcasts a
+    // platform's emissions to every session on the instance, so ignore one
+    // whose queryId is not the request this channel currently has open, and
+    // never treat an archived result as live traffic.
+    const mam = message.object['xmpp:mam'];
+    if (mam && isPresent(mam.queryId) &&
+        mam.queryId !== channel._historyRequest?.queryId) {
+      return;
+    }
+    const historical = Boolean(mam) || channel.isHistoricalMessage(channelMessage);
 
     // A pending own message is confirmed only by a live echo. An archived copy
     // of our own message (from MAM) must not confirm it: its text may match a

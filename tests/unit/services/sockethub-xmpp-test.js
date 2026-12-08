@@ -253,6 +253,46 @@ module('Unit | Service | sockethub xmpp', function (hooks) {
       'persists the replace link');
   });
 
+  test('#addMessageToChannel treats an archived MAM result as historical', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos-dev@kosmos.chat' });
+    channel._historyRequest = { queryId: 'tok-1' };
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'kosmos-dev@kosmos.chat/alice', type: 'person', name: 'alice' },
+      target: { id: 'kosmos-dev@kosmos.chat', type: 'room' },
+      object: { type: 'message', content: 'old', id: 'a1', 'xmpp:mam': { queryId: 'tok-1' } },
+      published: '2020-01-01T00:00:00.000Z'
+    });
+
+    assert.true(channel.messages.some(m => m.id === 'a1'), 'adds the archived message');
+    assert.false(channel.unreadMessages, 'an archived message never marks the channel unread');
+    assert.true(storage.cacheChatMessages.called, 'caches it');
+  });
+
+  test('#addMessageToChannel ignores an archived result for a query it did not issue', function (assert) {
+    const channel = new Channel({ account: xmppAccount, name: 'kosmos-dev@kosmos.chat' });
+    const comsService = this.owner.factoryFor('service:coms').create({
+      accounts: [ xmppAccount ], channels: [ channel ]
+    });
+    const storage = { cacheChatMessages: sinon.fake.resolves() };
+    const service = this.owner.factoryFor('service:sockethub-xmpp').create({ coms: comsService, storage });
+
+    service.addMessageToChannel({
+      actor: { id: 'kosmos-dev@kosmos.chat/alice', type: 'person', name: 'alice' },
+      target: { id: 'kosmos-dev@kosmos.chat', type: 'room' },
+      object: { type: 'message', content: 'elsewhere', id: 'a2', 'xmpp:mam': { queryId: 'other' } },
+      published: '2020-01-01T00:00:00.000Z'
+    });
+
+    assert.notOk(channel.messages.some(m => m.id === 'a2'), 'ignores the result');
+    assert.notOk(storage.cacheChatMessages.called, 'does not cache it');
+  });
+
   test('#transferMessage', function (assert) {
     const channel = new Channel({ account: xmppAccount, name: 'elsalvador@chat.hackerbeach.org' });
     const message = new Message({ content: 'Only 4 days until 2022!', id: 'hc-123abcde'});
