@@ -1016,7 +1016,7 @@ module('Unit | Service | coms', function (hooks) {
     assert.ok(syncSpy.calledOnce, 'starts a background sync');
   });
 
-  test('#handleSockethubMessage ignores the initial connect and handles a reconnect', function (assert) {
+  test('#handleSockethubMessage re-joins and syncs on a connect/online activity', function (assert) {
     const service = this.owner.factoryFor('service:coms').create({
       accounts: [ xmppAccount ], channels: []
     });
@@ -1029,9 +1029,7 @@ module('Unit | Service | coms', function (hooks) {
     };
 
     service.handleSockethubMessage(connectMessage);
-    assert.notOk(reconnectSpy.called, 'the initial connect is ignored');
 
-    service.handleSockethubMessage(connectMessage);
-    assert.ok(reconnectSpy.calledOnce, 'a later connect is treated as a reconnect');
+    assert.ok(reconnectSpy.calledOnce, 'a connect/online activity triggers a reconnect sync');
   });
 });

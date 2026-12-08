@@ -38,10 +38,8 @@ export default class ComsService extends Service {
   @tracked channels = new TrackedArray([]);
 
   // Background history sync state (see syncChannels): `_syncInFlight` coalesces
-  // overlapping runs, and `_xmppOnlineSeen` records that the initial connect has
-  // been seen, so a later XMPP `connect`/online activity is a reconnection.
+  // overlapping runs.
   _syncInFlight = false;
-  _xmppOnlineSeen = false;
 
   get sortedChannels () {
     return [...this.channels].sort((a, b) =>
@@ -993,12 +991,10 @@ export default class ComsService extends Service {
 
     switch (message.type) {
       case 'connect':
-        // The platform reports every successful (re)connection. Ignore the
-        // first (the initial connect, whose channels are joined on creation)
-        // and treat a later one as a reconnect.
+        // The platform announces a reconnection here (the initial connect is
+        // reported via the connect job callback), so re-join rooms and sync.
         if (platform === 'xmpp' && message.object?.status === 'online') {
-          if (this._xmppOnlineSeen) { this.handleXmppReconnect(); }
-          this._xmppOnlineSeen = true;
+          this.handleXmppReconnect();
         }
         break;
       case 'query':
