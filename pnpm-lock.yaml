@@ -72,8 +72,8 @@ importers:
         specifier: ^7.1.0
         version: 7.1.0(@babel/core@7.29.17(supports-color@8.1.1))(supports-color@8.1.1)
       '@sockethub/client':
-        specifier: ^5.0.0-alpha.25
-        version: 5.0.0-alpha.25
+        specifier: ^5.0.0-beta.8
+        version: 5.0.0-beta.8(socket.io-client@4.8.3(supports-color@8.1.1))
       '@tailwindcss/forms':
         specifier: ^0.5.11
         version: 0.5.11(tailwindcss@3.4.19(yaml@2.9.1))
@@ -1477,12 +1477,17 @@ packages:
   '@socket.io/component-emitter@3.1.2':
     resolution: {integrity: sha512-9BCxFwvbGg/RsZK9tjXd8s4UcwR0MWeFQ1XEKIQVVvAGJyINdrqKMcTRyLoK8Rse1GjzLV9cwjWV1olXRWEXVA==}
 
-  '@sockethub/client@5.0.0-alpha.25':
-    resolution: {integrity: sha512-UFd+1r+HZPaWy4dp16Y//LvO3q5kMjPuvWm9Kl3+Gdg/LmU79pMRrsfXJf+O+uQVcF1V0T+ApzEp7vRcRu+PxA==}
+  '@sockethub/client@5.0.0-beta.8':
+    resolution: {integrity: sha512-PzCduDYNuShwl0UERKlokZr1BZXPowrhK5cnxP2bTM9Aoj4aiAAAi19FjeCKz3cM/0+9FHI5bgzGGpVw19v9UQ==}
     engines: {node: '>=20'}
+    peerDependencies:
+      socket.io-client: ^4.8.3
+    peerDependenciesMeta:
+      socket.io-client:
+        optional: true
 
-  '@sockethub/schemas@3.0.0-alpha.25':
-    resolution: {integrity: sha512-t1YNg/FP70AXrraiNP4ocxCZRAHcGfn0wXafxL42sL+9NZWJDkL1YiyCMcnt31OVNPXx1FXLc6IQCXECmj+nnw==}
+  '@sockethub/schemas@3.0.0-beta.8':
+    resolution: {integrity: sha512-diX15I9wrLyYFSzwzDnW9i4NECxi5/aUa/1hMEHT0VyNlmPMVj2RGvBumvndz1ab6iJvPfg1Sf2OuihPiC5LKg==}
     engines: {node: '>=20'}
 
   '@tailwindcss/forms@0.5.11':
@@ -6796,12 +6801,14 @@ snapshots:
 
   '@socket.io/component-emitter@3.1.2': {}
 
-  '@sockethub/client@5.0.0-alpha.25':
+  '@sockethub/client@5.0.0-beta.8(socket.io-client@4.8.3(supports-color@8.1.1))':
     dependencies:
-      '@sockethub/schemas': 3.0.0-alpha.25
+      '@sockethub/schemas': 3.0.0-beta.8
       eventemitter3: 5.0.4
+    optionalDependencies:
+      socket.io-client: 4.8.3(supports-color@8.1.1)
 
-  '@sockethub/schemas@3.0.0-alpha.25':
+  '@sockethub/schemas@3.0.0-beta.8':
     dependencies:
       ajv: 8.20.0
       ajv-formats: 2.1.1(ajv@8.20.0)
