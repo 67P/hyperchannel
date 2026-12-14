@@ -79,6 +79,30 @@ module('Unit | Service | sockethub irc', function (hooks) {
     assert.strictEqual(messages[0].nickname, 'raucao');
   });
 
+  test('#addMessageToChannel caches the timestamp assigned to the live message', function (assert) {
+    const channel = new Channel({ account: ircAccount, name: 'raucao' });
+    const coms = { channels: [channel], accounts: [ircAccount] };
+    const cached = [];
+    const storage = { cacheChatMessages: (ch, messages) => { cached.push(...messages); } };
+    const service = this.owner.factoryFor('service:sockethub-irc').create({ coms, storage });
+
+    // No `published` and no transport id: the live mapping assigns the clock.
+    service.addMessageToChannel({
+      type: 'send',
+      actor: { type: 'person', id: 'raucao@irc.libera.chat', name: 'raucao' },
+      object: { type: 'message', content: 'hey' },
+      target: { type: 'person', id: 'jimmy@irc.libera.chat', name: 'jimmy' }
+    });
+
+    const message = channel.messages.find(m => m.type === 'message-chat');
+    assert.strictEqual(cached.length, 1, 'caches the message');
+    assert.strictEqual(
+      cached[0].timestamp,
+      new Date(message.date).getTime(),
+      'reuses the timestamp assigned to the live message'
+    );
+  });
+
   test('#leave sends a leave activity without an empty object', function (assert) {
     const service = this.owner.lookup('service:sockethub-irc');
     let emitted;

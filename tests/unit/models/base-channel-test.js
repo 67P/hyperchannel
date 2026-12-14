@@ -382,6 +382,46 @@ module('Unit | Model | base-channel', function (hooks) {
     );
   });
 
+  test('#addMessage keeps distinct archived messages that share a client id but have different stanza ids', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'one', id: 'reused', sid: 'sid-1'
+    }));
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-02T00:00:00Z'),
+      nickname: 'alice', content: 'two', id: 'reused', sid: 'sid-2'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      2,
+      'does not merge distinct messages just because the client id coincides'
+    );
+  });
+
+  test('#addMessage dedupes a live message against its MAM copy via the client id', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    // Live copy: has the client id but no server stanza id yet.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'jimmy', content: 'hi', id: 'hc-1'
+    }));
+    // MAM copy: same client id, plus the archive's stanza id.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'jimmy', content: 'hi', id: 'hc-1', sid: 'arch-9'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      1,
+      'dedupes once the MAM copy arrives'
+    );
+  });
+
   //
   // replaceMessage
   //
@@ -434,7 +474,7 @@ module('Unit | Model | base-channel', function (hooks) {
     assert.false(oldMessage.edited, 'does not mark the old message as edited');
   });
 
-  test('#replaceMessage that is not the last message', function (assert) {
+  test('#replaceMessage applies a correction to an earlier message from the same author', function (assert) {
     const channel = new BaseChannel({ account: xmppAccount });
 
     channel.messages.push(new Message({
@@ -456,12 +496,38 @@ module('Unit | Model | base-channel', function (hooks) {
       replaceId: '234abc'
     });
 
-    channel.replaceMessage(newMessage);
+    const original = channel.replaceMessage(newMessage);
 
     const oldMessage = channel.messages.find(item => item['id'] === '234abc');
 
-    assert.notEqual(oldMessage.content, newMessage.content, 'does not replace the message content');
-    assert.false(oldMessage.edited, 'does not mark the old message as edited');
+    assert.strictEqual(original, oldMessage, 'returns the replaced message');
+    assert.strictEqual(oldMessage.content, newMessage.content, 'replaces the earlier message content');
+    assert.true(oldMessage.edited, 'marks the earlier message as edited');
+  });
+
+  test('#addMessage applies a correction that arrived before its original', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    // Cache pagination is newest-first: the edit is added before its original.
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-02T00:00:00Z'),
+      nickname: 'alice', content: 'fixed', id: 'corr-1', replaceId: 'orig-1'
+    }));
+
+    assert.strictEqual(
+      channel.messages.filter(item => item.type === 'message-chat').length,
+      0,
+      'does not add the correction as a new message'
+    );
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'),
+      nickname: 'alice', content: 'typo', id: 'orig-1'
+    }), { historical: true });
+
+    const original = channel.messages.find(item => item.id === 'orig-1');
+    assert.strictEqual(original.content, 'fixed', 'applies the retained correction to the original');
+    assert.true(original.edited, 'marks the original as edited');
   });
 
   //
@@ -550,5 +616,157 @@ module('Unit | Model | base-channel', function (hooks) {
     });
     assert.strictEqual(channel.id, '#foo/bar@irc.libera.chat', 'the slash belongs to the IRC name');
     assert.strictEqual(channel.domain, 'irc.libera.chat', 'a slash belongs to the IRC name, not an XMPP resource');
+  });
+
+  //
+  // addMessage history / dedup behaviour
+  //
+
+  test('#addMessage returns whether the message was appended', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const message = new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'hi', id: 'm1'
+    });
+
+    assert.true(channel.addMessage(message), 'returns true for a new message');
+    assert.false(channel.addMessage(message), 'returns false for a duplicate');
+  });
+
+  test('#addMessage with historical does not mark an invisible channel unread', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'jimmy: hi', id: 'm1'
+    }), { historical: true });
+
+    assert.false(channel.unreadMessages, 'no unread flag for history');
+    assert.false(channel.unreadMentions, 'no mention flag for history');
+  });
+
+  test('#addMessage marks an invisible channel unread for live messages', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'jimmy: hi', id: 'm1'
+    }));
+
+    assert.true(channel.unreadMessages, 'marks unread');
+    assert.true(channel.unreadMentions, 'marks the mention');
+  });
+
+  test('#addMessage dedupes a live message against its MAM copy (sid vs client id)', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy',
+      content: 'mine', id: 'hc-1'
+    }));
+
+    const mamCopy = new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy',
+      content: 'mine', id: 'hc-1', sid: 'stanza-9'
+    });
+
+    assert.false(channel.addMessage(mamCopy), 'does not add the MAM copy');
+    assert.strictEqual(channel.messages.filter(m => m.type === 'message-chat').length, 1);
+  });
+
+  test('#isHistoricalMessage classifies messages older than the fetch start', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const now = Date.now();
+    channel.historyFetchStartedAt = now;
+
+    assert.true(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(now - 1000), nickname: 'a', content: 'old'
+    })), 'historical before the request start');
+    assert.false(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(now + 1000), nickname: 'a', content: 'new'
+    })), 'not historical after the request start');
+  });
+
+  test('#isHistoricalMessage is false when no history fetch ran', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    assert.false(channel.isHistoricalMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'a', content: 'x'
+    })));
+  });
+
+  //
+  // Read state (XEP-0490)
+  //
+
+  test('#isAfterDisplayed is true without a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    const message = () => new Message({
+      type: 'message-chat', date: new Date('2024-01-01T00:00:00Z'), nickname: 'a', content: 'x'
+    });
+
+    assert.true(channel.isAfterDisplayed(message()), 'no pointer');
+    channel.displayedPointer = { id: 'sid-1' }; // unresolved (stanza-id only)
+    assert.true(channel.isAfterDisplayed(message()), 'an unresolved pointer is ignored');
+  });
+
+  test('#isAfterDisplayed compares against a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+
+    assert.false(channel.isAfterDisplayed(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'a', content: 'old'
+    })), 'older than the pointer');
+    assert.true(channel.isAfterDisplayed(new Message({
+      type: 'message-chat', date: new Date('2024-01-20T00:00:00Z'), nickname: 'a', content: 'new'
+    })), 'newer than the pointer');
+  });
+
+  test('#isUnreadMessage excludes our own messages and date headlines', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount });
+
+    assert.false(channel.isUnreadMessage(new Message({ type: 'date-headline', date: new Date() })));
+    assert.false(channel.isUnreadMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'jimmy', content: 'mine'
+    })), 'our own message');
+    assert.true(channel.isUnreadMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'theirs'
+    })));
+  });
+
+  test('#addMessage does not mark a message at or before the pointer unread', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'alice', content: 'old', id: 'm1'
+    }));
+
+    assert.false(channel.unreadMessages, 'already displayed');
+  });
+
+  test('#refreshUnread leaves flags untouched without a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.addMessage(new Message({
+      type: 'message-chat', date: new Date(), nickname: 'alice', content: 'hi', id: 'm1'
+    }));
+    assert.true(channel.unreadMessages);
+
+    channel.refreshUnread();
+    assert.true(channel.unreadMessages, 'does not resurrect or clear without a pointer');
+  });
+
+  test('#refreshUnread recomputes from the messages against a resolved pointer', function (assert) {
+    const channel = new BaseChannel({ account: xmppAccount, visible: false });
+    channel.messages.push(new Message({
+      type: 'message-chat', date: new Date('2024-01-10T00:00:00Z'), nickname: 'alice', content: 'old', id: 'm1'
+    }));
+    channel.messages.push(new Message({
+      type: 'message-chat', date: new Date('2024-01-20T00:00:00Z'), nickname: 'alice', content: 'new', id: 'm2'
+    }));
+
+    channel.displayedPointer = { id: 'sid-1', timestamp: Date.parse('2024-01-15T00:00:00Z') };
+    channel.refreshUnread();
+    assert.true(channel.unreadMessages, 'a message is newer than the pointer');
+
+    channel.displayedPointer = { id: 'sid-2', timestamp: Date.parse('2024-01-25T00:00:00Z') };
+    channel.refreshUnread();
+    assert.false(channel.unreadMessages, 'the pointer covers every message');
   });
 });

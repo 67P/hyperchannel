@@ -1,2 +1,6 @@
 allowBuilds:
   "@parcel/watcher": false
+  "remotestorage-module-chat-messages@git+https://gitea.kosmos.org/kosmos/rs-module-chat-messages.git#493ff2e2cd6e98b110466bd64dc44250f04ac15f": true
+minimumReleaseAgeExclude:
+  - "@sockethub/client@5.0.0-beta.8"
+  - "@sockethub/schemas@3.0.0-beta.8"
